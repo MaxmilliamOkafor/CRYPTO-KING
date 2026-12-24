@@ -85,7 +85,7 @@ export const FIXTURE_AVOID: TokenAnalysis = {
   smartMoney: { accumulating: false, exiting: false, walletCount: 0 },
   launch: null, // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
   narratives: [],
-  sources: { gmgn: 'mock', solana: 'mock', pumpfun: 'mock', rugcheck: 'mock', deployer: 'mock' },
+  sources: { gmgn: 'mock', solana: 'mock', launches: 'mock', rugcheck: 'mock', deployer: 'mock' },
   fetchedAt: now(),
 };
 
@@ -95,7 +95,7 @@ export const FIXTURE_AVOID: TokenAnalysis = {
  * Worked example:
  *    +5 Metadata mutable                 — identity can change post-launch
  *   +15 Top 10 holders = 65% (> 60%)
- *   +10 Thin liquidity: €38k liq vs €720k mcap (liq < €50k, mcap > €500k)
+ *   +10 Thin liquidity: $38k liq vs $1.7M mcap (liq < $50k, mcap > $1.5M)
  *   +10 22 min old with abnormal early volume (< 30 min)
  *    +5 Socials present but unverified
  *   ─────
@@ -135,7 +135,7 @@ export const FIXTURE_WATCH: TokenAnalysis = {
   },
   market: {
     priceEur: 0.0014,
-    marketCapEur: 720_000, // +10 with thin liquidity below
+    marketCapEur: 1_700_000, // +10 with thin liquidity below
     liquidityEur: 38_000,
     volume24hEur: 950_000,
     lpStatus: 'burned',
@@ -158,7 +158,7 @@ export const FIXTURE_WATCH: TokenAnalysis = {
   smartMoney: { accumulating: false, exiting: false, walletCount: 0 },
   launch: null, // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
   narratives: [],
-  sources: { gmgn: 'mock', solana: 'mock', pumpfun: 'mock', rugcheck: 'mock', deployer: 'mock' },
+  sources: { gmgn: 'mock', solana: 'mock', launches: 'mock', rugcheck: 'mock', deployer: 'mock' },
   fetchedAt: now(),
 };
 
@@ -233,9 +233,20 @@ export const FIXTURE_NEUTRAL: TokenAnalysis = {
     verified: true, // -5
   },
   smartMoney: { accumulating: true, exiting: false, walletCount: 6 }, // -10 (strong)
+  activity: {
+    holderChange1h: 1,
+    holderChange24h: 6,
+    organicBuyers1h: 9,
+    organicBuyers24h: 60,
+    traders1h: 90,
+    traders24h: 1500,
+    netBuyers1h: 8,
+    organicShare24h: 0.07,
+    organicScore: 66,
+  },
   launch: null, // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
   narratives: [],
-  sources: { gmgn: 'mock', solana: 'mock', pumpfun: 'mock', rugcheck: 'mock', deployer: 'mock' },
+  sources: { gmgn: 'mock', solana: 'mock', launches: 'mock', rugcheck: 'mock', deployer: 'mock' },
   fetchedAt: now(),
 };
 

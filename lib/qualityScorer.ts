@@ -20,8 +20,6 @@ import type { QualityResult, RiskReason, TokenAnalysis } from './types.ts';
 type QWeights = typeof QUALITY_WEIGHTS;
 type QLimits = typeof QUALITY_LIMITS;
 
-/** pump.fun graduation happens near ~$69k mcap; in EUR at the config rate. */
-const GRAD_CAP_EUR = 63_000;
 
 function fmtK(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -101,12 +99,6 @@ export function scoreQuality(a: TokenAnalysis, w: QWeights = QUALITY_WEIGHTS, l:
     if (m.liquidityEur >= l.minLiquidityEur && m.liquidityEur / m.marketCapEur >= l.minLiqMcapRatio) {
       hit(w.liquidityDepth, `Real liquidity depth ($${Math.round(m.liquidityEur / 1000)}k, ${((m.liquidityEur / m.marketCapEur) * 100).toFixed(0)}% of cap).`);
     }
-    if (m.volume24hEur !== null && m.marketCapEur > 0) {
-      const ratio = m.volume24hEur / m.marketCapEur;
-      if (ratio >= l.volMcapMin && ratio <= l.volMcapMax) {
-        hit(w.organicVolume, 'Volume/market-cap ratio in a healthy band.');
-      }
-    }
   }
 
   /* Launchpad graduation, curve traction & community */
@@ -116,14 +108,16 @@ export function scoreQuality(a: TokenAnalysis, w: QWeights = QUALITY_WEIGHTS, l:
     // GRADED traction so fresh on-curve coins differ by real early momentum
     // (a coin climbing toward graduation ranks above a dead-on-arrival $2k
     // launch). Scales continuously with progress toward the graduation cap.
-    const progress = Math.min(1, a.market.marketCapEur / GRAD_CAP_EUR);
-    const pts = Math.round(w.curveTraction * progress);
-    if (pts > 0) {
-      hit(pts, `Curve traction: $${fmtK(a.market.marketCapEur)} cap (~${Math.round(progress * 100)}% to graduation).`);
+    const progress = a.launch.curveProgressPct != null ? a.launch.curveProgressPct / 100 : null;
+    const pts = progress === null ? 0 : Math.round(w.curveTraction * progress);
+    if (pts > 0 && progress !== null) {
+      hit(pts, `Curve traction: $${fmtK(a.market.marketCapEur)} cap (${Math.round(progress * 100)}% to graduation).`);
     }
   }
-  if (a.launch?.replyCount !== null && a.launch?.replyCount !== undefined && a.launch.replyCount >= l.minReplies) {
-    hit(w.communityActivity, `Active launchpad community (${a.launch.replyCount} comments).`);
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people !== null && people >= l.minRealBuyers) {
+    hit(w.realBuyers, `${people} real people (not bots) bought in 24h.`);
+    if (people >= l.minRealBuyers * 3) hit(w.realBuyersMany, 'Broad real demand.');
   }
   const age = a.identity.ageMinutes;
   if (age !== null) {

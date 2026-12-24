@@ -89,41 +89,15 @@ export const GMGN = {
 };
 
 /**
- * pump.fun public frontend API — secondary source for freshly-created coins
- * and bonding-curve state (v3 host verified live; v1/v2 are dead).
- */
-export const PUMPFUN = {
-  enabled: true,
-  baseUrl: 'https://frontend-api-v3.pump.fun',
-  /** Single-coin object: creator, created_timestamp, complete, reserves, market_cap, socials, is_banned, token_program. */
-  coinEndpoint: '/coins/{address}',
-  /** Newest-coins list for the Live feed. sort=created_timestamp gives fresh launches first. */
-  listEndpoint: '/coins?offset={offset}&limit={limit}&sort=created_timestamp&order=DESC&includeNsfw=false',
-  /** Coins previously created by a wallet — powers the serial-deployer check. Unverified path; degrades to null. */
-  creatorCoinsEndpoint: '/coins/user-created-coins/{creator}?offset=0&limit=20&includeNsfw=true',
-};
-
-/**
  * Live feed (real-time auto-scanner). Polls the newest launches and risk-scores
  * each so you can spot lower-risk fresh coins fast. Tunables:
  */
 export const LIVE_FEED = {
   enabled: true,
-  /** How many newest coins to pull from the source each poll. */
-  fetchCount: 80,
-  /**
-   * Max NEW coins to risk-scan per poll. Feed scans are LITE — one RPC call
-   * (mint/freeze authority, the top rug check) + pump.fun. The default is tuned
-   * to move fast on the public RPC without tripping its rate limit; with a
-   * Helius key (see SOLANA.rpcUrl) push this to 30–50 for a real firehose.
-   */
-  scanBudgetPerPoll: 14,
-  /** Parallel lite scans per poll (per-host rate limiter still applies). */
-  scanConcurrency: 4,
-  /** Panel auto-refresh / poll interval in ms. Lower = catch launches sooner
-   *  (newest coins are scanned first each poll). 6s is aggressive but safe on
-   *  the public RPC with lite scans; drop to 3–4s once you add a Helius key. */
-  pollIntervalMs: 6_000,
+  /** Panel refresh / sweep interval. Each sweep pulls the ~30 newest launches
+   *  (about 45 a minute are created) and re-checks up to 198 watched ones in
+   *  two batched requests, so nothing is missed and the free limit holds. */
+  pollIntervalMs: 10_000,
   /** Drop coins older than this many minutes from the feed (keep it "fresh launches"). */
   maxAgeMinutes: 180,
   /** Feed cache size. */
@@ -163,16 +137,43 @@ export const GECKO = {
   baseUrl: 'https://api.geckoterminal.com/api/v2',
   /** Daily candles to request per coin (max useful window for the pillars). */
   historyDays: 90,
-  /** Discovery lists for the radar. Short trending windows on purpose: the
-   *  24h-only list and the "most traded" list are dominated by coins that
-   *  already ran ($100M+, months old) — not what an early holder needs. */
-  discoveryPaths: [
-    '/networks/solana/trending_pools?duration=1h&page=1',
-    '/networks/solana/trending_pools?duration=6h&page=1',
-    '/networks/solana/trending_pools?duration=6h&page=2',
-    '/networks/solana/trending_pools?duration=24h&page=1',
-    '/networks/solana/trending_pools?duration=24h&page=2',
-  ],
+};
+
+/* ────────────── Real people vs bots (lib/activity.ts) ──────────────────────
+ * Calibrated on 75 live young coins, Dec 2026: median volume/liquidity 10×,
+ * top tenth 72×; median 19 real buyers a day, bottom tenth 3.
+ */
+export const ACTIVITY = {
+  churnVolLiq: 20,
+  extremeVolLiq: 150,
+  fakeMaxPeople: 4,
+  realMinPeople: 15,
+};
+
+/* ────────────── Launch nursery ─────────────────────────────────────────────
+ * Every new launch is watched and re-measured as it ages (lib/nursery.ts).
+ */
+export const NURSERY = {
+  maxAgeMinutes: 360,
+  maxSize: 900,
+  /** Re-measured per sweep (99 per request). */
+  recheckPerSweep: 198,
+  /** [age below (min), re-measure every (min)] */
+  schedule: [
+    [6, 1.5],
+    [30, 4],
+    [120, 10],
+    [100_000, 20],
+  ] as ReadonlyArray<readonly [number, number]>,
+  /** [measured at age ≥ (min), needs at least this many holders] */
+  minHolders: [
+    [4, 8],
+    [12, 20],
+    [40, 40],
+    [120, 80],
+  ] as ReadonlyArray<readonly [number, number]>,
+  /** Dropped once below this share of its own peak market cap. */
+  minPeakShare: 0.2,
 };
 
 /* ────────────── Risk plan (position sizing) ────────────────────────────────
@@ -221,10 +222,7 @@ export const EARLY_GEM = {
   maxInsiderPct: 20, // supply held by wallets RugCheck's funding graph flags as insiders
   maxDevPct: 5,
   maxLargestWalletPct: 8,
-  maxTop10Pct: 30,
-  /** Current cap below this share of its all-time high = the pump-and-dump
-   *  already happened. */
-  minAthRatio: 0.3,
+  maxTop10Pct: 38,
   /** Holder growth benchmarks (new holders per hour) from early-winner data. */
   strongHoldersPerHour: 50,
   okHoldersPerHour: 15,
@@ -263,13 +261,9 @@ export const LONG_HOLD = {
   candidateScore: 70,
   watchScore: 50,
   /** Hard disqualifiers (any one → NOT A HOLD). */
-  maxLargestWalletPct: 5,
+  maxLargestWalletPct: 8,
   maxDevPct: 5,
-  maxTop10Pct: 40,
-  /** Daily volume ÷ liquidity above this is almost certainly wash trading. */
-  washVolLiqRatio: 10,
-  /** …above this it's suspicious (scored, not disqualified). */
-  suspiciousVolLiqRatio: 5,
+  maxTop10Pct: 38,
   /** Close below this share of the all-time high WITH lower lows = death spiral. */
   deathSpiralAthShare: 0.1,
   /** Radar sweep: how often, and how many candidates get a full deep check
@@ -280,10 +274,12 @@ export const LONG_HOLD = {
   /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
    *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
    *  by early conviction, 3+ days by the long-hold screen. */
-  radarMinAgeDays: 1,
+  radarMinAgeDays: 0.25, // the nursery covers the first 6 hours
+  /** Watched coins re-screened per tick (99 per request). */
+  radarScreenPerTick: 200,
   radarMaxAgeDays: 21,
-  radarMinLiquidityUsd: 25_000,
-  radarMinMcapUsd: 100_000,
+  radarMinLiquidityUsd: 7_500,
+  radarMinMcapUsd: 30_000,
   radarMaxMcapUsd: 5_000_000,
   /** Keep this many coins in the radar list (deep-checked + quick-screened). */
   radarMaxRows: 80,
@@ -303,7 +299,9 @@ export const LONG_HOLD = {
  */
 export const JUPITER = {
   enabled: true,
-  quoteUrl: 'https://lite-api.jup.ag/swap/v1/quote',
+  /** Hosts tried in order. lite-api is the keyless host Jupiter is retiring;
+   *  api.jup.ag is its keyless successor (slower limit). Both verified live. */
+  bases: ['https://lite-api.jup.ag', 'https://api.jup.ag'],
   /** Wide tolerance: we want the route and its price impact, not a tight fill. */
   slippageBps: 5000,
 };
@@ -339,26 +337,12 @@ export const INLINE_BADGES = {
 
 export const SOLANA = {
   /**
-   * Authoritative fallback for mint/freeze authority, Token-2022 fees, and
-   * top-holder accounts. Public mainnet RPC works but is heavily rate-limited.
-   * For reliable data (and metadata-mutability via DAS getAsset) use a free
-   * Helius key: https://www.helius.dev
-   *   → 'https://mainnet.helius-rpc.com/?api-key=YOUR_KEY'
+   * Your own RPC endpoint, if you have one ('' = none). There is no working
+   * default: the free public endpoint answers browser extensions with 403.
+   * RugCheck's report covers the same on-chain checks without a key; a free
+   * Helius key (paste it in the popup) adds a direct, faster second opinion.
    */
-  rpcUrl: 'https://api.mainnet-beta.solana.com',
-  /**
-   * Extra FREE, no-signup RPC endpoints to spread load across (failover order).
-   * The scanner tries the primary first, then these — so one endpoint being
-   * rate-limited doesn't stall a scan. Empty by default (the tool works fine on
-   * the single public endpoint); paste any keyless Solana RPCs you trust here
-   * to speed up without ever creating an account. A Helius key, if set, takes
-   * priority over this whole list.
-   */
-  fallbackRpcUrls: [
-    // Keyless endpoint that still serves getTokenLargestAccounts (the public
-    // one answers 429 for it). Tried only after the primary fails a call.
-    'https://rpc.magicblock.app/mainnet',
-  ] as string[],
+  rpcUrl: '',
   /** DAS (getAsset) is only available on Helius-style RPCs. Auto-detected from the URL. */
   get supportsDas(): boolean {
     return this.rpcUrl.includes('helius');
@@ -421,6 +405,9 @@ export const RUGCHECK = {
 export const RATE_LIMITS_MS: Record<string, number> = {
   default: 1100,
   'gmgn.ai': 400,
+  /** Jupiter keyless: ~60/min on lite-api, ~30/min on api.jup.ag. */
+  'lite-api.jup.ag': 1050,
+  'api.jup.ag': 2100,
   /** DexScreener publishes 300 req/min for its token/pair endpoints (=200ms);
    *  250ms stays under it. It drives the rug/dump checks, so it must not crawl
    *  at the 1.1s default. */
@@ -484,6 +471,9 @@ export const WEIGHTS = {
 
   // Age & behavior (medium)
   youngTokenAbnormalVolume: 10, // age < LIMITS.youngAgeMinutes with abnormal volume
+  mayhemActive: 25, // platform bot holds half the supply and moves the price
+  flaggedSuspicious: 40, // Jupiter's own suspicious-token flag
+  repeatLauncher: 5, // a few earlier coins, none graduated
   serialDeployer: 15, // creator launched many coins, most dead (see LIMITS.serial*)
   devHoldingsHigh: 10, // creator wallet holds ≥ LIMITS.devHoldsPct of supply — can dump on you
   deployerLinkedSelling: 15,
@@ -511,14 +501,14 @@ export const LIMITS = {
   top5MinHolders: 500, // "looks distributed but is effectively concentrated"
   bundledPct: 20,
   thinLiquidityEur: 50_000,
-  thinLiqMcapEur: 500_000,
+  thinLiqMcapEur: 1_500_000,
   microMcapEur: 50_000,
   youngAgeMinutes: 30,
   smartMoneyStrongWallets: 3,
-  serialMinLaunches: 3, // serial-deployer factor needs at least this many prior coins…
-  serialDeadRatio: 0.7, // …with at least this share dead/abandoned
+  serialMinLaunches: 10, // serial-deployer factor needs at least this many prior coins…
+  serialDeadRatio: 0.9, // …with at least this share dead/abandoned
   earlyWhalePct: 5, // % of TOTAL supply in one non-curve wallet while still on the curve
-  earlyTop10Pct: 15, // % of TOTAL supply in top-10 non-curve wallets while on the curve
+  earlyTop10Pct: 32, // % of TOTAL supply in top-10 non-curve wallets while on the curve
   devHoldsPct: 5, // creator holdings at/above this % → devHoldingsHigh risk
 } as const;
 
@@ -556,12 +546,12 @@ export const QUALITY_WEIGHTS = {
   holderBaseLarge: 10, // ≥ QUALITY_LIMITS.largeHolderCount holders
   holderBase: 5, // ≥ QUALITY_LIMITS.minHolderCount holders
   liquidityDepth: 10, // liq ≥ minLiquidityEur AND liq/mcap ≥ minLiqMcapRatio
-  organicVolume: 5, // vol24h/mcap inside a sane band
+  realBuyers: 10, // ≥ QUALITY_LIMITS.minRealBuyers people (bots excluded) bought in 24h
+  realBuyersMany: 5, // …and three times that
   graduated: 10, // bonding curve completed — survived the launchpad
   survived7d: 10,
   survived24h: 5,
   curveTraction: 10, // still on the curve but real buyers pushed mcap ≥ curveTractionMinEur
-  communityActivity: 5, // launchpad comment count ≥ minReplies
   smartWalletStrong: 20, // YOUR tracked wallets hold ≥ smartWalletStrongPct of supply
   smartWalletLight: 10, // …or ≥ smartWalletLightPct
   provenDeployer: 10, // creator's prior launches mostly graduated (track record)
@@ -569,14 +559,11 @@ export const QUALITY_WEIGHTS = {
 
 export const QUALITY_LIMITS = {
   healthyTop10Pct: 30,
-  minHolderCount: 1000,
-  largeHolderCount: 10_000,
-  minLiquidityEur: 30_000,
+  minHolderCount: 500,
+  largeHolderCount: 3000,
+  minLiquidityEur: 15_000,
   minLiqMcapRatio: 0.08,
-  volMcapMin: 0.2,
-  volMcapMax: 8,
-  curveTractionMinEur: 20_000,
-  minReplies: 20,
+  minRealBuyers: 15,
   smartWalletStrongPct: 15,
   smartWalletLightPct: 5,
   minGraduationRate: 0.5, // provenDeployer needs ≥ this share of prior launches graduated…

@@ -10,13 +10,11 @@
  *  SURVIVAL (20)    68.7% of pump.fun coins die on launch day, 80% within 48h,
  *                   4.55% reach 90 days. Age past the rug window is the single
  *                   strongest filter; < LONG_HOLD.minAgeDays is "too early".
- *  COMMUNITY (15)   Telegram: 8.9× graduation; all 3 socials: 17.4× (survival
- *                   study of 832,941 launches). Holder base + holder GROWTH.
+ *  COMMUNITY (15)   Socials, holder base, holder growth over 24h.
  *  DISTRIBUTION (20) Whale dominance is a core measured fragility dimension.
- *  LIQUIDITY (15)   Survivors are defined by deep, locked liquidity.
- *  DEMAND (15)      82.6% of 100%+ gainers showed ARTIFICIAL growth (wash
- *                   trading / LP-based price inflation). Real demand = many
- *                   unique buyers and sane volume ÷ liquidity, persisting.
+ *  LIQUIDITY (15)   Locked or burned, and deep enough for its market cap.
+ *  DEMAND (15)      Real people buying, with bots excluded (lib/activity.ts).
+ *                   82.6% of 100%+ gainers showed ARTIFICIAL growth.
  *  RESILIENCE (15)  BONK fell 96% and recovered: crashes don't disqualify;
  *                   recovery, higher lows and calming volatility qualify.
  *
@@ -27,6 +25,7 @@
 
 import { LONG_HOLD } from '../config.ts';
 import type { Candle } from './geckoClient.ts';
+import { assessFlow } from './activity.ts';
 import { assessLiveState } from './liveState.ts';
 import { assessRugPotential } from './rugPotential.ts';
 import type { LongHoldPillar, LongHoldResult, LongHoldTier, RiskResult, TokenAnalysis } from './types.ts';
@@ -36,12 +35,6 @@ export interface LongHoldInputs {
   ageDays: number | null;
   /** Daily candles, oldest first (GeckoTerminal). */
   candles: Candle[] | null;
-  buyers24h: number | null;
-  sellers24h: number | null;
-  holderCount: number | null;
-  /** Our own snapshots of the holder count, oldest first. */
-  holderHistory: Array<{ at: number; holderCount: number }>;
-  socials: { twitter: boolean; telegram: boolean; website: boolean };
 }
 
 type Acc = { score: number; max: number; good: string[]; bad: string[]; unknown: string[] };
@@ -71,10 +64,9 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
   if (dev !== null && dev > t.maxDevPct) disqualifiers.push(`Dev still holds ${dev.toFixed(1)}% of supply.`);
   const top10 = a.holders?.top10Pct ?? null;
   if (top10 !== null && top10 > t.maxTop10Pct) disqualifiers.push(`Top 10 wallets hold ${top10.toFixed(0)}% — too concentrated to survive.`);
-  const volLiq = a.market?.volume24hEur != null && liq ? a.market.volume24hEur / liq : null;
-  if (volLiq !== null && volLiq > t.washVolLiqRatio) {
-    disqualifiers.push(`24h volume is ${volLiq.toFixed(0)}× its liquidity — almost certainly wash-traded.`);
-  }
+  const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
+  if (flow.verdict === 'fake') disqualifiers.push(flow.note as string);
+  if (a.suspicious === true) disqualifiers.push('Flagged as suspicious by Jupiter.');
   if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) disqualifiers.push('Creator is a serial launcher of dead coins.');
 
   /* ── 1. Survival (20) ────────────────────────────────────────────────── */
@@ -101,42 +93,41 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
     else sv.score += 2;
   }
 
-  /* ── 2. Community & social presence (15) ─────────────────────────────── */
+  /* ── 2. Community (15) ───────────────────────────────────────────────── */
   const cm = acc(15);
-  if (x.socials.telegram) cm.score += 4;
-  if (x.socials.twitter) cm.score += 3;
-  if (x.socials.website) cm.score += 2;
-  const nSocial = Number(x.socials.telegram) + Number(x.socials.twitter) + Number(x.socials.website);
-  if (nSocial === 3) cm.good.push('X + Telegram + website — the pattern with a 17× higher survival rate.');
-  else if (nSocial === 0) cm.bad.push('No socials — coins without them almost never last.');
-  else cm.bad.push(`Missing ${[!x.socials.telegram && 'Telegram', !x.socials.twitter && 'X', !x.socials.website && 'website'].filter(Boolean).join(', ')}.`);
-  if (x.holderCount === null) cm.unknown.push('holder count');
-  else if (x.holderCount >= 5000) {
-    cm.score += 3;
-    cm.good.push(`${fmtInt(x.holderCount)} holders.`);
-  } else if (x.holderCount >= 1000) {
-    cm.score += 1;
-    cm.good.push(`${fmtInt(x.holderCount)} holders — a growing community.`);
-  } else cm.bad.push(`Only ${fmtInt(x.holderCount)} holders.`);
-  const growth = holderGrowthPerDay(x.holderHistory);
-  if (growth === null) cm.unknown.push('holder growth (tracked over time — needs 1+ day of history)');
-  else if (growth >= 1) {
-    cm.score += 3;
-    cm.good.push(`Holders growing ~${growth.toFixed(1)}%/day.`);
-  } else if (growth >= 0) cm.score += 1;
-  else cm.bad.push(`Holders shrinking (${growth.toFixed(1)}%/day) — people are leaving.`);
+  const has = { site: Boolean(a.socials?.website), x: Boolean(a.socials?.twitter), tg: Boolean(a.socials?.telegram) };
+  if (has.site) cm.score += 2;
+  if (has.x) cm.score += 2;
+  if (has.tg) cm.score += 1;
+  if (has.site && has.x && has.tg) cm.good.push('Website, X and Telegram all active.');
+  else if (!has.site && !has.x && !has.tg) cm.bad.push('No website, X or Telegram — nowhere for a community to live.');
+  else cm.bad.push(`Missing ${[!has.site && 'website', !has.x && 'X', !has.tg && 'Telegram'].filter(Boolean).join(', ')}.`);
+  const holders = a.holders?.holderCount ?? null;
+  if (holders === null) cm.unknown.push('holder count');
+  else {
+    cm.score += holders >= 5000 ? 6 : holders >= 2000 ? 5 : holders >= 1000 ? 4 : holders >= 500 ? 2 : 0;
+    if (holders >= 1000) cm.good.push(`${fmtInt(holders)} holders.`);
+    else if (holders < 500) cm.bad.push(`Only ${fmtInt(holders)} holders.`);
+  }
+  const growth = a.activity?.holderChange24h ?? null;
+  if (growth === null) cm.unknown.push('holder growth');
+  else {
+    cm.score += growth >= 5 ? 4 : growth >= 0.5 ? 3 : growth >= -1 ? 1 : 0;
+    if (growth >= 0.5) cm.good.push(`Holders growing — up ${growth.toFixed(1)}% in 24h.`);
+    else if (growth < -2) cm.bad.push(`Holders down ${Math.abs(growth).toFixed(1)}% in 24h — people are leaving.`);
+  }
 
   /* ── 3. Fair distribution (20) ───────────────────────────────────────── */
   const ds = acc(20);
   if (top10 === null) ds.unknown.push('top-10 concentration');
   else {
-    ds.score += top10 <= 15 ? 10 : top10 <= 25 ? 7 : top10 <= 35 ? 4 : 0;
+    ds.score += top10 <= 18 ? 10 : top10 <= 23 ? 8 : top10 <= 28 ? 5 : top10 <= 33 ? 2 : 0;
     (top10 <= 25 ? ds.good : ds.bad).push(`Top 10 real wallets hold ${top10.toFixed(0)}%.`);
   }
   if (whale === null) ds.unknown.push('largest wallet');
   else {
-    ds.score += whale <= 2 ? 6 : whale <= 4 ? 4 : whale <= t.maxLargestWalletPct ? 2 : 0;
-    if (whale <= 2) ds.good.push(`No whale — largest wallet ${whale.toFixed(1)}%.`);
+    ds.score += whale <= 3 ? 6 : whale <= 4 ? 5 : whale <= 5.5 ? 3 : whale <= t.maxLargestWalletPct ? 1 : 0;
+    if (whale <= 3.5) ds.good.push(`No whale — largest wallet ${whale.toFixed(1)}%.`);
   }
   if (dev === null) ds.unknown.push('dev holdings');
   else {
@@ -150,44 +141,36 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
     lq.score += 5;
     lq.good.push('LP burned — liquidity can never be pulled.');
   } else if (lp === 'locked') {
-    // RugCheck's lpLockedPct counts burned AND time-locked together, so this
-    // can't claim "not burned" — only that a time-lock is possible.
-    lq.score += 3;
-    lq.bad.push('LP ≥90% locked or burned — if it is a time-lock, check when it expires.');
+    // RugCheck's figure counts burned AND time-locked liquidity together.
+    lq.score += 4;
+    lq.good.push('90%+ of the liquidity is locked or burned (if it is a time-lock, check when it ends).');
   } else if (lp === 'unknown') lq.unknown.push('LP burn/lock');
   if (liq === null || mcap === null || mcap <= 0) lq.unknown.push('liquidity depth');
   else {
     const r = liq / mcap;
-    lq.score += r >= 0.1 ? 5 : r >= 0.05 ? 3 : r >= 0.03 ? 1 : 0;
-    lq.score += liq >= 250_000 ? 5 : liq >= 100_000 ? 3 : liq >= 50_000 ? 1 : 0;
+    lq.score += r >= 0.12 ? 5 : r >= 0.07 ? 3 : r >= 0.03 ? 1 : 0;
+    lq.score += liq >= 100_000 ? 5 : liq >= 40_000 ? 4 : liq >= 20_000 ? 3 : liq >= 10_000 ? 1 : 0;
     if (r < 0.03) lq.bad.push(`Liquidity only ${(r * 100).toFixed(1)}% of cap — price is fragile.`);
-    else if (liq >= 100_000) lq.good.push(`Deep liquidity ($${fmtK(liq)}, ${(r * 100).toFixed(0)}% of cap).`);
+    else if (liq >= 40_000) lq.good.push(`Solid liquidity ($${fmtK(liq)}, ${(r * 100).toFixed(0)}% of cap).`);
   }
 
   /* ── 5. Organic demand (15) ──────────────────────────────────────────── */
   const dm = acc(15);
-  if (volLiq === null) dm.unknown.push('volume vs liquidity');
-  else if (volLiq >= 0.1 && volLiq <= 1) {
-    dm.score += 5;
-    dm.good.push('Healthy trading volume for its liquidity.');
-  } else if (volLiq > 1 && volLiq <= 3) dm.score += 2;
-  else if (volLiq > t.suspiciousVolLiqRatio) dm.bad.push(`Volume ${volLiq.toFixed(1)}× liquidity — suspicious, possibly wash-traded.`);
-  else if (volLiq < 0.1) dm.bad.push('Barely trading — interest has faded.');
-  if (x.buyers24h === null) dm.unknown.push('unique buyers');
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people === null) dm.unknown.push('real buyers');
   else {
-    dm.score += x.buyers24h >= 300 ? 4 : x.buyers24h >= 100 ? 2 : 0;
-    if (x.buyers24h >= 300) dm.good.push(`${fmtInt(x.buyers24h)} different wallets bought in 24h — real demand.`);
-    else if (x.buyers24h < 50) dm.bad.push(`Only ${x.buyers24h} unique buyers in 24h.`);
-    if (x.sellers24h !== null && x.sellers24h > 0) {
-      if (x.buyers24h >= x.sellers24h * 0.8) dm.score += 3;
-      else dm.bad.push(`More wallets selling (${x.sellers24h}) than buying (${x.buyers24h}).`);
-    }
+    dm.score += people >= 80 ? 7 : people >= 40 ? 6 : people >= 20 ? 4 : people >= 8 ? 2 : 0;
+    if (people >= 40) dm.good.push(`${fmtInt(people)} real people (not bots) bought in 24h.`);
+    else if (people < 8) dm.bad.push(`Only ${people} real buyer${people === 1 ? '' : 's'} in 24h — the rest is bots.`);
   }
-  // LP-based price inflation: a big price jump on very little real volume.
+  const organic = a.activity?.organicScore ?? null;
+  if (organic === null) dm.unknown.push('organic score');
+  else dm.score += organic >= 65 ? 5 : organic >= 55 ? 4 : organic >= 45 ? 2 : 0;
+  // Price inflation: a big jump that no real buyers explain.
   const ch24 = a.market?.priceChange24h ?? null;
-  if (ch24 !== null && ch24 >= 100 && volLiq !== null && volLiq < 0.2) {
+  if (ch24 !== null && ch24 >= 100 && people !== null && people < 8) {
     dm.score = Math.max(0, dm.score - 5);
-    dm.bad.push(`Up ${ch24.toFixed(0)}% on thin volume — the signature of artificial price inflation.`);
+    dm.bad.push(`Up ${ch24.toFixed(0)}% with almost no real buyers — the signature of an artificial pump.`);
   }
   if (k && k.length >= 14) {
     const recent = avg(k.slice(-7).map((c) => c.v));
@@ -327,16 +310,6 @@ export function stdevLogReturns(k: Candle[]): number | null {
   if (r.length < 2) return null;
   const m = avg(r);
   return Math.sqrt(avg(r.map((v) => (v - m) ** 2)));
-}
-
-/** Average % change in holder count per day across our own snapshots. */
-export function holderGrowthPerDay(h: Array<{ at: number; holderCount: number }>): number | null {
-  if (h.length < 2) return null;
-  const first = h[0];
-  const last = h[h.length - 1];
-  const days = (last.at - first.at) / 86_400_000;
-  if (days < 0.8 || first.holderCount <= 0) return null; // need ~a day of history
-  return ((last.holderCount / first.holderCount - 1) * 100) / days;
 }
 
 export const LONG_HOLD_TIER_META: Record<LongHoldTier, { label: string; color: string; textColor: string }> = {

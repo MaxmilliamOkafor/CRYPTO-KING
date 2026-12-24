@@ -186,11 +186,16 @@ export function scoreToken(a: TokenAnalysis, w: Weights = WEIGHTS, l: Limits = L
     }
   }
 
+  if (a.suspicious === true) hit(w.flaggedSuspicious, 'Flagged as suspicious by Jupiter.');
+
   /* ── Launch-platform reality (pump.fun etc.) ───────────────────────── */
   const launch = a.launch;
   if (launch) {
     if (launch.bannedOnPlatform === true) {
       hit(w.platformBanned, 'Banned/flagged on its own launch platform.');
+    }
+    if (launch.mayhem === true) {
+      hit(w.mayhemActive, "Mayhem mode — the platform's bot holds half the supply and moves the price; the market cap isn't real demand.");
     }
     if (launch.bondingCurveComplete === false) {
       hit(w.bondingCurveActive, 'Still on the launch bonding curve — ultra-early, most such coins fail.');
@@ -260,8 +265,10 @@ export function scoreToken(a: TokenAnalysis, w: Weights = WEIGHTS, l: Limits = L
     ) {
       hit(
         w.serialDeployer,
-        `Serial launcher — creator has ${d.priorLaunches} prior coins, ${d.priorDeadLaunches} dead/abandoned.`,
+        `Serial launcher — this dev made ${d.priorLaunches.toLocaleString('en-US')} coins before; ${(d.priorLaunches - d.priorDeadLaunches).toLocaleString('en-US')} ever graduated.`,
       );
+    } else if (d.priorLaunches !== null && d.priorLaunches >= 3 && (d.graduatedLaunches ?? 0) === 0) {
+      hit(w.repeatLauncher, `Dev launched ${d.priorLaunches} coins before and none graduated.`);
     }
   }
 

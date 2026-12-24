@@ -8,7 +8,7 @@
  * per-poll budget, DAS metadata checks enabled, faster effective cadence.
  */
 
-import { LIVE_FEED, SOLANA } from '../config.ts';
+import { SOLANA } from '../config.ts';
 
 export interface Settings {
   heliusKey: string | null;
@@ -66,32 +66,13 @@ export function hasX(): boolean {
   return Boolean(current.xBearerToken);
 }
 
-/** Effective RPC URL — user's Helius key if set, else the config default. */
-export function activeRpcUrl(): string {
-  return current.heliusKey ? `https://mainnet.helius-rpc.com/?api-key=${current.heliusKey}` : SOLANA.rpcUrl;
-}
-
-/**
- * Ordered RPC endpoints to try (failover). Helius key wins outright; otherwise
- * the free public endpoint plus any user-added keyless fallbacks. A dead/
- * rate-limited endpoint is skipped for the next, so keyless scans are steadier.
- */
+/** RPC endpoints to use, best first. Empty = no usable RPC (see config.SOLANA). */
 export function rpcUrlPool(): string[] {
   if (current.heliusKey) return [`https://mainnet.helius-rpc.com/?api-key=${current.heliusKey}`];
-  return [SOLANA.rpcUrl, ...SOLANA.fallbackRpcUrls];
+  return SOLANA.rpcUrl ? [SOLANA.rpcUrl] : [];
 }
 
 /** DAS getAsset (metadata mutability) works on Helius; auto-enabled with a key. */
 export function activeSupportsDas(): boolean {
   return hasHelius() || SOLANA.supportsDas;
-}
-
-/** With a Helius key the RPC can take far more load — scan 3× more coins per poll. */
-export function effectiveScanBudget(): number {
-  return hasHelius() ? LIVE_FEED.scanBudgetPerPoll * 3 : LIVE_FEED.scanBudgetPerPoll;
-}
-
-/** Concurrency scales with a key too. */
-export function effectiveConcurrency(): number {
-  return hasHelius() ? LIVE_FEED.scanConcurrency * 2 : LIVE_FEED.scanConcurrency;
 }

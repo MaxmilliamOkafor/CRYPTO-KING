@@ -14,21 +14,25 @@ import { capCurve, computeKingGrade, gradeBlurb, gradeLabel } from '../lib/kingG
 import { matchFirst, MINT_HREF_RES, PAIR_HREF_RES, pairLinksAreSolana } from '../lib/linkTargets.ts';
 import { computeConcentration, effectiveTransferFeeBps, SYSTEM_PROGRAM, uiAmountOf } from '../lib/holderMath.ts';
 import { parseSellQuote, rawAmountFor } from '../lib/jupiterClient.ts';
-import { assessLongHold, holderGrowthPerDay, pricePath, type LongHoldInputs } from '../lib/longHold.ts';
-import { parseCandles, parsePools, parseTokenInfo, type Candle } from '../lib/geckoClient.ts';
+import { assessLongHold, pricePath, type LongHoldInputs } from '../lib/longHold.ts';
+import { parseCandles, type Candle } from '../lib/geckoClient.ts';
 import { lpStatusFromLockedPct, resolveLpStatus } from '../lib/lpStatus.ts';
-import { assessEarlyGem, computeGemPortfolio, heldThroughDip, holdersPerHour, stageForAge, type EarlyInputs } from '../lib/earlyGem.ts';
-import { athRatio, curveProgress } from '../lib/pumpfunClient.ts';
+import { assessEarlyGem, computeGemPortfolio, heldThroughDip, stageForAge, type EarlyInputs } from '../lib/earlyGem.ts';
+import { assessFlow, holderPace } from '../lib/activity.ts';
+import { isWalletAddress } from '../lib/ed25519.ts';
+import { curveProgressFromPrice, parseJupToken, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
+import { emptyGmgnData } from '../lib/gmgnClient.ts';
+import { mergeSources } from '../lib/merge.ts';
+import { due, plant, prune, whyDrop, type Nursery } from '../lib/nursery.ts';
+import LIVE from './live-samples.json';
 import { quickScreen } from '../lib/radarScreen.ts';
 import { parseRugcheckReport } from '../lib/rugcheckClient.ts';
 import { parseMintAccount } from '../lib/solanaClient.ts';
 import { summarizeHealth } from '../lib/health.ts';
 import { buildPicks } from '../lib/picks.ts';
 import { planPosition } from '../lib/sizing.ts';
-import { parseCoin } from '../lib/pumpfunClient.ts';
 import type { SourceHealth } from '../lib/http.ts';
 import type { FeedRow, RadarRow } from '../lib/types.ts';
-import type { DexTokenMarket } from '../lib/dexscreenerClient.ts';
 import type { GemSnapshot, TrackedGem } from '../lib/types.ts';
 import { assessExitReality } from '../lib/exitReality.ts';
 import { assessLiveState } from '../lib/liveState.ts';
@@ -39,20 +43,26 @@ import { scoreQuality } from '../lib/qualityScorer.ts';
 import { scoreToken, signalForScore } from '../lib/riskScorer.ts';
 import { computeWatchAlerts } from '../lib/watchAlerts.ts';
 import { FIXTURE_AVOID, FIXTURE_NEUTRAL, FIXTURE_WATCH } from '../mock/fixtures.ts';
-import type { TokenAnalysis } from '../lib/types.ts';
+import type { TokenActivity, TokenAnalysis } from '../lib/types.ts';
 
 let passed = 0;
+let failed = 0;
 /** Percent math is floating point — compare to 1e-9. */
 const near = (actual: number | null, expected: number) =>
   assert.ok(actual !== null && Math.abs(actual - expected) < 1e-9, `expected ≈${expected}, got ${actual}`);
+/** Real-people activity for a healthy coin. */
+const busy = (over: Partial<TokenActivity> = {}): TokenActivity => ({
+  holderChange1h: 4, holderChange24h: 8, organicBuyers1h: 15, organicBuyers24h: 90, traders1h: 200, traders24h: 2500,
+  netBuyers1h: 20, organicShare24h: 0.08, organicScore: 68, ...over,
+});
 function test(name: string, fn: () => void): void {
   try {
     fn();
     passed++;
     console.log(`  ✓ ${name}`);
   } catch (err) {
-    console.error(`  ✗ ${name}`);
-    throw err;
+    failed++;
+    console.error(`  ✗ ${name}\n      ${(err as Error).message.split('\n').slice(0, 4).join(' ')}\n      ${((err as Error).stack ?? '').split('\n').find((l) => l.includes('test.mjs')) ?? ''}`);
   }
 }
 
@@ -196,11 +206,12 @@ test('Token-2022 very-high fee outranks the high-fee tier (replaces, not additiv
 test('launchpad factors: curve + brand-new + early top-wallet concentration → 30', () => {
   const fresh: TokenAnalysis = structuredClone(FIXTURE_NEUTRAL);
   fresh.identity = { ...fresh.identity, ageMinutes: 4 };
-  fresh.launch = { platform: 'pumpfun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: null };
+  fresh.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: null };
   fresh.socials = null; // mute mitigations for exact arithmetic
   fresh.smartMoney = null;
+  fresh.holders = { ...fresh.holders!, top10Pct: 34 };
   const r = scoreToken(fresh);
-  // +10 bonding curve, +10 brand-new, +10 early top-10 concentration (24% ≥ 15% while on curve)
+  // +10 bonding curve, +10 brand-new, +10 early top-10 concentration (34% ≥ 32% while on curve)
   assert.equal(r.riskScore, 30);
   assert.equal(r.signal, 'CONSIDER');
   assert.ok(r.reasons.some((x) => /bonding curve/i.test(x.text)));
@@ -214,17 +225,17 @@ test('early whale wallet (≥5% on the curve) fires; same wallet is fine after g
   early.socials = null;
   early.smartMoney = null;
   early.holders = { ...early.holders!, largestNonLpWalletPct: 8, top10Pct: 12 };
-  early.launch = { platform: 'pumpfun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: null };
+  early.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: null };
   const onCurve = scoreToken(early);
   assert.ok(onCurve.reasons.some((x) => /dev\/sniper dump risk/.test(x.text)));
   const graduated = structuredClone(early);
-  graduated.launch = { platform: 'pumpfun', bondingCurveComplete: true, bannedOnPlatform: false, replyCount: null };
+  graduated.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: false, replyCount: null };
   assert.ok(!scoreToken(graduated).reasons.some((x) => /dev\/sniper dump risk/.test(x.text)));
 });
 
 test('platform-banned coins take +30 and cannot look clean', () => {
   const banned: TokenAnalysis = structuredClone(FIXTURE_NEUTRAL);
-  banned.launch = { platform: 'pumpfun', bondingCurveComplete: true, bannedOnPlatform: true, replyCount: null };
+  banned.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: true, replyCount: null };
   banned.socials = null;
   banned.smartMoney = null;
   const r = scoreToken(banned);
@@ -259,10 +270,13 @@ test('serial deployer: many prior dead launches triggers +15', () => {
   const serial: TokenAnalysis = structuredClone(FIXTURE_NEUTRAL);
   serial.socials = null;
   serial.smartMoney = null;
-  serial.deployer = { priorRugs: null, fundingSource: 'unknown', priorLaunches: 8, priorDeadLaunches: 7, graduatedLaunches: 1 };
+  serial.deployer = { priorRugs: null, fundingSource: 'unknown', priorLaunches: 40, priorDeadLaunches: 39, graduatedLaunches: 1 };
   const r = scoreToken(serial);
   assert.equal(r.riskScore, 15);
   assert.ok(r.reasons.some((x) => /Serial launcher/.test(x.text)));
+  // A handful of failed coins is common — noted, not condemned.
+  serial.deployer = { ...serial.deployer, priorLaunches: 4, priorDeadLaunches: 4, graduatedLaunches: 0 };
+  assert.equal(scoreToken(serial).riskScore, 5);
 });
 
 /* ── Quality scorer (the positive axis) ────────────────────────────────── */
@@ -330,7 +344,7 @@ test('gem check: QUOKKA passes every gate', () => {
 
 test('gem check: a coin still on the bonding curve is NEVER a gem (dev can dump)', () => {
   const onCurve: TokenAnalysis = structuredClone(FIXTURE_NEUTRAL);
-  onCurve.launch = { platform: 'pumpfun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: 50 };
+  onCurve.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: 50 };
   onCurve.deployer = { ...onCurve.deployer!, priorLaunches: 0, priorDeadLaunches: 0 };
   const v = gemBackgroundCheck(onCurve, scoreToken(onCurve), scoreQuality(onCurve));
   assert.equal(v.gem, false);
@@ -371,17 +385,18 @@ test('King Grade: RUGKING sits at/below the 10% trap ceiling (band-ranked, AVOID
 test('King Grade: band-ranking spreads two same-ceiling fresh coins apart', () => {
   // Both still on the bonding curve (ceiling 40) but different market-cap
   // traction → they must NOT collapse to the same grade.
-  const mk = (mcapEur: number): TokenAnalysis => {
+  const mk = (mcapEur: number, curveProgressPct: number): TokenAnalysis => {
     const t = structuredClone(FIXTURE_NEUTRAL);
     t.identity = { ...t.identity, ageMinutes: 3 };
-    t.launch = { platform: 'pumpfun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: 0 };
+    t.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, curveProgressPct };
+    t.activity = null; // otherwise quality is already at its maximum
     t.market = { ...t.market!, marketCapEur: mcapEur, lpStatus: 'unknown' };
     t.socials = null;
     t.smartMoney = null;
     return t;
   };
-  const low = mk(2_000);
-  const high = mk(45_000);
+  const low = mk(2_000, 1);
+  const high = mk(22_000, 90);
   const gLow = computeKingGrade(low, scoreToken(low), scoreQuality(low)).grade ?? 0;
   const gHigh = computeKingGrade(high, scoreToken(high), scoreQuality(high)).grade ?? 0;
   assert.ok(gHigh > gLow, `traction should rank higher: ${gHigh} vs ${gLow}`);
@@ -405,7 +420,7 @@ test('King Grade: partial data caps at 50% — a coin cannot look good unscanned
 
 test('King Grade: on the bonding curve caps at 40% no matter how clean', () => {
   const curve: TokenAnalysis = structuredClone(FIXTURE_NEUTRAL);
-  curve.launch = { platform: 'pumpfun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: 100 };
+  curve.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: 100 };
   curve.deployer = { ...curve.deployer!, priorLaunches: 3, priorDeadLaunches: 0, graduatedLaunches: 3 };
   const kg = computeKingGrade(curve, scoreToken(curve), scoreQuality(curve));
   assert.ok(kg.grade !== null && kg.grade <= 40);
@@ -541,7 +556,7 @@ test('live state: healthy momentum → HEALTHY; missing momentum → UNKNOWN (ne
 
 test('gem check: unverified DEV HOLDINGS on a launchpad coin blocks gem grade', () => {
   const t = structuredClone(FIXTURE_NEUTRAL);
-  t.launch = { platform: 'pumpfun', bondingCurveComplete: true, bannedOnPlatform: false, replyCount: 30 };
+  t.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: false, replyCount: 30 };
   t.deployer = { ...t.deployer!, priorLaunches: 2, priorDeadLaunches: 0, graduatedLaunches: 2 };
   t.holders = { ...t.holders!, devHoldsPct: null }; // NOT checked
   const v = gemBackgroundCheck(t, scoreToken(t), scoreQuality(t));
@@ -797,21 +812,15 @@ const SURVIVOR = mkCandles([
 const goodInputs = (over: Partial<LongHoldInputs> = {}): LongHoldInputs => ({
   ageDays: 30,
   candles: SURVIVOR,
-  buyers24h: 600,
-  sellers24h: 400,
-  holderCount: 18_200,
-  holderHistory: [
-    { at: 0, holderCount: 10_000 },
-    { at: 2 * 86_400_000, holderCount: 10_500 },
-  ],
-  socials: { twitter: true, telegram: true, website: true },
   ...over,
 });
 const lh = (a: TokenAnalysis, x: LongHoldInputs) => assessLongHold(a, scoreToken(a), x);
 const survivorCoin = (): TokenAnalysis => {
   const t = structuredClone(FIXTURE_NEUTRAL);
   t.holders = { ...t.holders!, devHoldsPct: 0.4, largestNonLpWalletPct: 1.8, top10Pct: 18 };
-  t.market = { ...t.market!, volume24hEur: 180_000 }; // 0.7× liquidity — healthy
+  t.holders.holderCount = 18_200;
+  t.activity = busy();
+  t.market = { ...t.market!, volume24hEur: t.market!.liquidityEur! * 12 }; // normal for a live young coin
   return t;
 };
 
@@ -822,7 +831,7 @@ test('LONG-HOLD: a battle-tested survivor with fair distribution is a CANDIDATE'
   assert.equal(r.coreVerified, true);
   assert.ok(r.strengths.some((x) => /shakeout/.test(x)), 'credits surviving the crash');
   assert.ok(r.strengths.some((x) => /higher lows/.test(x)));
-  assert.ok(r.strengths.some((x) => /17×/.test(x)), 'credits full social presence');
+  assert.ok(r.strengths.some((x) => /X and Telegram/.test(x)), 'credits full social presence');
   const total = r.pillars.reduce((s, p) => s + p.max, 0);
   assert.equal(total, 100, 'pillars must sum to 100');
 });
@@ -832,12 +841,14 @@ test('LONG-HOLD: under 3 days old is TOO EARLY — ~80% of launches die in 48h',
   assert.equal(r.tier, 'TOO_EARLY');
 });
 
-test('LONG-HOLD: wash trading (volume 30× liquidity) disqualifies, whatever the score', () => {
+test('LONG-HOLD: heavy volume is fine when real people are there; bots trading with themselves is not', () => {
   const t = survivorCoin();
   t.market = { ...t.market!, volume24hEur: t.market!.liquidityEur! * 30 };
+  assert.equal(lh(t, goodInputs()).tier, 'CANDIDATE', '30× volume with 90 real buyers is a busy coin, not wash trading');
+  t.activity = busy({ organicBuyers24h: 1 });
   const r = lh(t, goodInputs());
   assert.equal(r.tier, 'NOT_A_HOLD');
-  assert.ok(r.disqualifiers.some((d) => /wash-traded/.test(d)));
+  assert.ok(r.disqualifiers.some((d) => /bots trading with themselves/.test(d)));
 });
 
 test('LONG-HOLD: a death spiral (90%+ down, still lower lows) is not a hold', () => {
@@ -849,7 +860,7 @@ test('LONG-HOLD: a death spiral (90%+ down, still lower lows) is not a hold', ()
 
 test('LONG-HOLD: a whale, a dev bag or live mint authority each disqualify', () => {
   const whale = survivorCoin();
-  whale.holders = { ...whale.holders!, largestNonLpWalletPct: 8 };
+  whale.holders = { ...whale.holders!, largestNonLpWalletPct: 9 };
   assert.equal(lh(whale, goodInputs()).tier, 'NOT_A_HOLD');
   const dev = survivorCoin();
   dev.holders = { ...dev.holders!, devHoldsPct: 9 };
@@ -859,11 +870,12 @@ test('LONG-HOLD: a whale, a dev bag or live mint authority each disqualify', () 
   assert.equal(lh(mint, goodInputs()).tier, 'NOT_A_HOLD');
 });
 
-test('LONG-HOLD: artificial pump (+300% on thin volume) is called out and scored down', () => {
+test('LONG-HOLD: a pump with almost no real buyers is called out and scored down', () => {
   const pumped = survivorCoin();
-  pumped.market = { ...pumped.market!, priceChange24h: 300, volume24hEur: pumped.market!.liquidityEur! * 0.05 };
+  pumped.market = { ...pumped.market!, priceChange24h: 300 };
+  pumped.activity = busy({ organicBuyers24h: 5 });
   const r = lh(pumped, goodInputs());
-  assert.ok(r.concerns.some((c) => /artificial price inflation/.test(c)));
+  assert.ok(r.concerns.some((c) => /artificial pump/.test(c)));
   const clean = lh(survivorCoin(), goodInputs());
   const dm = (x: typeof r) => x.pillars.find((p) => p.key === 'demand')!.score;
   assert.ok(dm(r) < dm(clean));
@@ -872,7 +884,8 @@ test('LONG-HOLD: artificial pump (+300% on thin volume) is called out and scored
 test('LONG-HOLD: missing data can never produce a CANDIDATE', () => {
   const t = survivorCoin();
   t.holders = null;
-  const r = lh(t, goodInputs({ candles: null, holderCount: null, buyers24h: null, sellers24h: null, holderHistory: [] }));
+  t.activity = null;
+  const r = lh(t, goodInputs({ candles: null }));
   assert.notEqual(r.tier, 'CANDIDATE');
   assert.equal(r.coreVerified, false);
   assert.ok(r.unverified.length >= 5);
@@ -884,50 +897,18 @@ test('LONG-HOLD: a $500M coin is ALREADY BIG, not early', () => {
   assert.equal(lh(big, goodInputs()).tier, 'LATE');
 });
 
-test('LONG-HOLD maths: drawdown/recovery, holder growth', () => {
+test('LONG-HOLD maths: drawdown and recovery', () => {
   const p = pricePath(SURVIVOR);
   near(Math.round(p.maxDrawdown * 100) / 100, 0.67);
   assert.ok(p.recoveryFromLow > 2.5 && p.recoveryFromLow < 2.6);
-  near(holderGrowthPerDay([{ at: 0, holderCount: 1000 }, { at: 2 * 86_400_000, holderCount: 1100 }])!, 5);
-  assert.equal(holderGrowthPerDay([{ at: 0, holderCount: 1000 }]), null); // one point is not a trend
-  assert.equal(holderGrowthPerDay([{ at: 0, holderCount: 1000 }, { at: 3_600_000, holderCount: 2000 }]), null); // < ~1 day
 });
 
-test('GeckoTerminal parsers: candles sorted oldest-first, bad rows dropped, tokens & pools mapped', () => {
+test('GeckoTerminal candles: sorted oldest-first, bad rows dropped', () => {
   const k = parseCandles({
     data: { attributes: { ohlcv_list: [[300, 1, 2, 1, 2, 10], [100, 1, 1, 1, 1, 5], [200, 0, 0, 0, 0, 0], ['x']] } },
   })!;
   assert.deepEqual(k.map((c) => c.t), [100, 300]);
   assert.equal(parseCandles({ data: {} }), null);
-
-  const mint = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
-  const pools = parsePools({
-    data: [
-      {
-        attributes: {
-          address: '8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj',
-          name: 'BONK / SOL',
-          pool_created_at: '2023-01-01T00:00:00Z',
-          reserve_in_usd: '5000000',
-          market_cap_usd: null,
-          fdv_usd: '1500000000',
-          volume_usd: { h24: '2000000' },
-          transactions: { h24: { buys: 900, sells: 800, buyers: 450, sellers: 380 } },
-        },
-        relationships: { base_token: { data: { id: `solana_${mint}` } } },
-      },
-      { attributes: { address: 'x' }, relationships: { base_token: { data: { id: 'solana_So11111111111111111111111111111111111111112' } } } },
-    ],
-  });
-  assert.equal(pools.length, 1, 'wSOL is never a meme candidate');
-  assert.equal(pools[0].mint, mint);
-  assert.equal(pools[0].marketCapUsd, 1_500_000_000, 'falls back to FDV when market cap is null');
-  assert.equal(pools[0].buyers24h, 450);
-
-  const info = parseTokenInfo({ data: { attributes: { holders: { count: 47911 }, twitter_handle: '@bonk_inu', telegram_handle: null, websites: ['https://bonkcoin.com'] } } })!;
-  assert.equal(info.holderCount, 47911);
-  assert.equal(info.twitter, 'https://x.com/bonk_inu');
-  assert.equal(info.telegram, null);
 });
 
 test('LONG-HOLD report card: survival, winners and median multiple per verdict and horizon', () => {
@@ -990,32 +971,25 @@ test('LP status off gmgn.ai: graduated pump.fun coins are protocol-burned; RugCh
 const freshLaunch = (): TokenAnalysis => {
   const t = structuredClone(FIXTURE_NEUTRAL);
   t.identity = { ...t.identity, ageMinutes: 120 };
-  t.launch = { platform: 'pumpfun', bondingCurveComplete: false, bannedOnPlatform: false, replyCount: 85, curveProgressPct: 60, athRatio: 0.9, kingOfTheHill: true };
-  t.holders = { ...t.holders!, holderCount: null, top10Pct: 9, largestNonLpWalletPct: 1.6, devHoldsPct: 0.5 };
+  t.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, curveProgressPct: 60 };
+  t.holders = { ...t.holders!, holderCount: 420, top10Pct: 14, largestNonLpWalletPct: 2.6, devHoldsPct: 0.3 };
+  t.activity = busy({ holderChange24h: null });
+  t.socials = { website: 'https://a.example', twitter: 'https://x.com/a', telegram: 'https://t.me/a', verified: null };
   t.market = { ...t.market!, marketCapEur: 45_000, liquidityEur: null, volume24hEur: null, lpStatus: 'unknown', sellSimulation: null };
   t.deployer = { ...t.deployer!, priorLaunches: 4, priorDeadLaunches: 1, graduatedLaunches: 3 };
   return t;
 };
-const earlyIn = (over: Partial<EarlyInputs> = {}): EarlyInputs => ({
-  ageHours: 2,
-  buyers24h: null,
-  sellers24h: null,
-  holderCount: null,
-  history: [],
-  socials: { twitter: true, telegram: true, website: true },
-  ...over,
-});
+const earlyIn = (history: GemSnapshot[] = []): EarlyInputs => ({ history });
 const eg = (a: TokenAnalysis, x: EarlyInputs) => assessEarlyGem(a, scoreToken(a), x);
 
-test('EARLY: a fair, fast, well-socialised launch at $45k is a STRONG seed', () => {
+test('EARLY: a fair, busy, well-socialised launch at $45k is a STRONG seed', () => {
   const r = eg(freshLaunch(), earlyIn());
   assert.equal(r.stage, 'SEED');
   assert.equal(r.verdict, 'STRONG', `score ${r.score} dq ${r.disqualifiers.join(' | ')}`);
-  assert.ok(r.strengths.some((s) => /17×/.test(s)));
-  assert.ok(r.strengths.some((s) => /Filling its curve fast/.test(s)));
-  assert.equal(r.pillars.reduce((s, p) => s + p.max, 0), 100);
+  assert.ok(r.strengths.some((s) => /real people/.test(s)));
+  assert.equal(r.pillars.reduce((n, p) => n + p.max, 0), 100);
   // Conviction is unknown at first sight — it must be listed, not assumed.
-  assert.ok(r.unverified.some((u) => /holder growth/.test(u)));
+  assert.ok(r.unverified.some((u) => /first dip/.test(u)));
 });
 
 test('EARLY: snipers, a dev bag or an already-dumped chart REJECT the launch', () => {
@@ -1027,9 +1001,16 @@ test('EARLY: snipers, a dev bag or an already-dumped chart REJECT the launch', (
   const r = eg(devBag, earlyIn());
   assert.equal(r.verdict, 'REJECT');
   assert.equal(r.hardBreak, true);
-  const dumped = freshLaunch();
-  dumped.launch = { ...dumped.launch!, athRatio: 0.2 };
-  assert.ok(eg(dumped, earlyIn()).disqualifiers.some((d) => /pump-and-dump happened/.test(d)));
+  const mayhem = freshLaunch();
+  mayhem.launch = { ...mayhem.launch!, mayhem: true };
+  assert.ok(eg(mayhem, earlyIn()).disqualifiers.some((d) => /Mayhem/.test(d)));
+  const bots = freshLaunch();
+  bots.market = { ...bots.market!, liquidityEur: 10_000, volume24hEur: 400_000 };
+  bots.activity = busy({ organicBuyers24h: 0, organicBuyers1h: 0 });
+  assert.equal(eg(bots, earlyIn()).verdict, 'REJECT');
+  const farm = freshLaunch();
+  farm.deployer = { ...farm.deployer!, priorLaunches: 412, priorDeadLaunches: 411, graduatedLaunches: 1 };
+  assert.equal(eg(farm, earlyIn()).verdict, 'REJECT', 'a dev with 412 coins is a launch farm');
 });
 
 test('EARLY: a temporary dump is not a hard break (a holder keeps watching, a buyer waits)', () => {
@@ -1040,15 +1021,19 @@ test('EARLY: a temporary dump is not a hard break (a holder keeps watching, a bu
   assert.equal(r.hardBreak, false); // …but it doesn't end the thesis by itself
 });
 
-test('EARLY: no socials and a stalled curve make a WEAK launch', () => {
+test('EARLY: no socials, no real buyers and a stalled curve make a WEAK launch', () => {
   const t = freshLaunch();
-  t.launch = { ...t.launch!, curveProgressPct: 4, replyCount: 2, kingOfTheHill: false };
-  const r = eg(t, earlyIn({ ageHours: 6, socials: { twitter: false, telegram: false, website: false } }));
+  t.identity = { ...t.identity, ageMinutes: 360 };
+  t.launch = { ...t.launch!, curveProgressPct: 4 };
+  t.socials = { website: null, twitter: null, telegram: null, verified: null };
+  t.activity = busy({ organicBuyers1h: 0, holderChange1h: 0 });
+  t.holders = { ...t.holders!, holderCount: 45 };
+  const r = eg(t, earlyIn());
   assert.equal(r.verdict, 'WEAK', `score ${r.score}`);
   assert.ok(r.concerns.some((c) => /Stalling/.test(c)));
 });
 
-test('EARLY: conviction builds from tracked history — holder pace and holding through a dip', () => {
+test('EARLY: conviction builds from tracked history — holding through a dip', () => {
   const H = 3_600_000;
   const now = Date.now();
   const hist: GemSnapshot[] = [
@@ -1058,23 +1043,25 @@ test('EARLY: conviction builds from tracked history — holder pace and holding 
     { at: now - 1 * H, mcap: 150_000, holders: 420, liquidity: null, score: 74, dead: false },
   ];
   assert.equal(heldThroughDip(hist), true);
-  assert.ok(holdersPerHour(hist, 450)! > 50);
   const sold: GemSnapshot[] = [hist[0], hist[1], { ...hist[2], holders: 200 }];
   assert.equal(heldThroughDip(sold), false);
   assert.equal(heldThroughDip([hist[0]]), null);
-  const r = eg(freshLaunch(), earlyIn({ ageHours: 7, history: hist, holderCount: 450 }));
-  assert.ok(r.pillars.find((p) => p.key === 'conviction')!.score >= 11);
+  const old = freshLaunch();
+  old.identity = { ...old.identity, ageMinutes: 30 * 60 };
+  old.activity = busy({ holderChange24h: 25 });
+  old.market = { ...old.market!, marketCapEur: 150_000 };
+  const conv = (h: GemSnapshot[]) => eg(old, earlyIn(h)).pillars.find((p) => p.key === 'conviction')!.score;
+  assert.equal(conv(hist), 15);
+  assert.ok(conv(sold) < conv(hist));
 });
 
-test('EARLY: stages by age; pump.fun curve progress and ATH ratio parse safely', () => {
+test('EARLY: stages by age; holder pace from the source\'s own growth figures', () => {
   assert.equal(stageForAge(3), 'SEED');
   assert.equal(stageForAge(30), 'SPROUT');
   assert.equal(stageForAge(80), 'ROOTED');
-  near(curveProgress(false, 42.5e9)!, 50); // 42.5 SOL of 85
-  assert.equal(curveProgress(true, null), 100);
-  assert.equal(curveProgress(false, 500e9), null, 'impossible value → unknown, not a guess');
-  near(athRatio(30, 60)!, 0.5);
-  assert.equal(athRatio(90, 60), null, 'current above ATH means the fields disagree');
+  near(holderPace(110, 5, busy({ holderChange1h: 10 }))!, 10); // 100 → 110 in the last hour
+  near(holderPace(60, 0.5, null)!, 120); // under an hour old: all of them since launch
+  assert.equal(holderPace(110, 5, null), null);
 });
 
 test('EARLY report: "bought every gem at first sight" counts the losers too', () => {
@@ -1102,40 +1089,161 @@ test('EARLY report: "bought every gem at first sight" counts the losers too', ()
 
 /* ── 🏔 Radar quick screen: young + low cap, ranked best-first ──────────── */
 
-const mkt = (over: Partial<DexTokenMarket> = {}): DexTokenMarket => ({
-  priceUsd: 0.001, marketCapUsd: 900_000, liquidityUsd: 120_000, volume24hUsd: 300_000,
-  priceChange5m: 1, priceChange1h: 3, priceChange6h: 12, priceChange24h: 25,
-  buys1h: 240, sells1h: 140, symbol: 'YNG', name: 'Young', pairCreatedMs: null, pairAddress: 'p', dexId: 'pumpswap',
-  ...over,
+const st = (over: Partial<JupStats> = {}): JupStats => ({
+  priceChange: 3, holderChange: 5, volumeUsd: 60_000, organicVolumeUsd: 4_000, buys: 240, sells: 140, traders: 300, organicBuyers: 20, netBuyers: 30, ...over,
+});
+const jt = (over: Partial<JupToken> = {}): JupToken => ({
+  ...parseJupToken(LIVE.established, 60)!,
+  marketCapUsd: 300_000, liquidityUsd: 35_000, holderCount: 1200, top10Pct: 22, devPct: 0, launchpad: 'pump.fun', graduated: true,
+  h1: st(), h6: st(), h24: st({ priceChange: 25, holderChange: 12, volumeUsd: 350_000, organicBuyers: 45 }), ...over,
 });
 
-test('RADAR: the coins in the complaint — old/big coins that already ran — are filtered out', () => {
-  // STONK: 54 days, $167M. SI: 14 days but $27.5M. Both "already done what they need to".
-  assert.equal(quickScreen(mkt({ marketCapUsd: 166_900_000, liquidityUsd: 9_000_000 }), 54).pass, false);
-  assert.match(quickScreen(mkt({ marketCapUsd: 27_500_000, liquidityUsd: 2_000_000 }), 14).reason!, /Already big/);
-  assert.match(quickScreen(mkt(), 38).reason!, /past the early window/);
+test('RADAR: old or big coins that already ran are filtered out', () => {
+  assert.equal(quickScreen(jt({ marketCapUsd: 166_900_000, liquidityUsd: 9_000_000 }), 54).pass, false);
+  assert.match(quickScreen(jt({ marketCapUsd: 27_500_000, liquidityUsd: 2_000_000 }), 14).reason!, /Already big/);
+  assert.match(quickScreen(jt(), 38).reason!, /past the early window/);
 });
 
-test('RADAR: a young, active, low-cap coin passes; dumping / wash / thin / dead do not', () => {
-  const ok = quickScreen(mkt(), 4);
-  assert.equal(ok.pass, true);
-  assert.match(ok.headline, /4d old · \$900k cap/);
-  assert.equal(quickScreen(mkt({ priceChange1h: -45 }), 4).pass, false); // dumping
-  assert.match(quickScreen(mkt({ volume24hUsd: 2_000_000 }), 4).reason!, /wash/);
-  assert.equal(quickScreen(mkt({ liquidityUsd: 20_000 }), 4).pass, false);
-  const dead = quickScreen(mkt({ liquidityUsd: 900 }), 4);
-  assert.equal(dead.dead, true, 'dead coins are dropped from the watch list entirely');
-  assert.equal(quickScreen(mkt(), 0.5).pass, false, 'under a day belongs to the gem tracker');
+test('RADAR: a young, active, low-cap coin passes; dumping / fake / thin / dead do not', () => {
+  const ok = quickScreen(jt(), 4);
+  assert.equal(ok.pass, true, ok.reason ?? '');
+  assert.match(ok.headline, /4d old · \$300k cap/);
+  assert.equal(quickScreen(jt({ h1: st({ priceChange: -45 }) }), 4).pass, false); // dumping
+  assert.match(quickScreen(jt({ h24: st({ volumeUsd: 1_500_000, organicBuyers: 1 }) }), 4).reason!, /bots trading/);
+  assert.equal(quickScreen(jt({ h24: st({ volumeUsd: 1_500_000, organicBuyers: 60 }) }), 4).pass, true, 'busy with real people is not wash trading');
+  assert.match(quickScreen(jt({ liquidityUsd: 5_000 }), 4).reason!, /thin/);
+  assert.match(quickScreen(jt({ top10Pct: 55 }), 4).reason!, /Top 10/);
+  assert.match(quickScreen(jt({ devPct: 9 }), 4).reason!, /Dev/);
+  assert.equal(quickScreen(jt({ suspicious: true }), 4).pass, false);
+  assert.equal(quickScreen(jt({ liquidityUsd: 900 }), 4).dead, true, 'dead coins are dropped from the watch list entirely');
+  assert.equal(quickScreen(jt(), 0.1).pass, false, 'the first hours belong to the Launches tab');
 });
 
-test('RADAR: ranking puts the best first — activity, buy pressure, depth, trend, earliness', () => {
-  const best = quickScreen(mkt(), 2).rank;
-  const sellHeavy = quickScreen(mkt({ buys1h: 60, sells1h: 200 }), 2).rank;
-  const older = quickScreen(mkt(), 18).rank;
-  const quiet = quickScreen(mkt({ buys1h: 3, sells1h: 2 }), 2).rank;
-  const downtrend = quickScreen(mkt({ priceChange6h: -10, priceChange24h: -20 }), 2).rank;
-  for (const worse of [sellHeavy, older, quiet, downtrend]) assert.ok(best > worse, `${best} > ${worse}`);
+test('RADAR: ranking puts the best first — real buyers, holder growth, spread, depth, earliness', () => {
+  const best = quickScreen(jt(), 2).rank;
+  const worse = [
+    quickScreen(jt(), 18),
+    quickScreen(jt({ h24: st({ organicBuyers: 5, holderChange: 12, priceChange: 25 }) }), 2),
+    quickScreen(jt({ h24: st({ organicBuyers: 45, holderChange: -8, priceChange: 25 }) }), 2),
+    quickScreen(jt({ top10Pct: 34 }), 2),
+    quickScreen(jt({ liquidityUsd: 9_000 }), 2),
+    quickScreen(jt({ holderCount: 260 }), 2),
+  ];
+  for (const w of worse) assert.ok(w.pass && best > w.rank, `${best} > ${w.rank} ${w.reason ?? ''}`);
   assert.ok(best <= 100);
+});
+
+/* ── Live data shapes: real responses captured from the APIs (Dec 2026) ─── */
+
+test('LIVE Jupiter: an established coin parses completely', () => {
+  const j = parseJupToken(LIVE.established, 60)!;
+  assert.equal(j.symbol, 'TWO');
+  assert.equal(j.graduated, true);
+  assert.equal(j.curveProgressPct, 100);
+  assert.equal(j.mayhem, false);
+  assert.equal(j.holderCount, 11981);
+  assert.equal(j.isToken2022, true);
+  for (const k of ['priceUsd', 'marketCapUsd', 'liquidityUsd', 'top10Pct', 'devPct', 'devLaunches', 'createdMs'] as const) {
+    assert.ok(j[k] !== null, `${k} should be known`);
+  }
+  assert.equal(j.mintAuthorityActive, false);
+  assert.equal(j.freezeAuthorityActive, false);
+  assert.ok(j.h24.volumeUsd! > 0 && j.h24.traders! > 0);
+});
+
+test('LIVE Jupiter: Mayhem, suspicious, live-authority and on-curve coins are recognised', () => {
+  const m = parseJupToken(LIVE.mayhem, 60)!;
+  assert.equal(m.mayhem, true);
+  assert.equal(m.curveProgressPct, null, 'the standard curve formula does not apply');
+  assert.equal(parseJupToken(LIVE.suspicious, 60)!.suspicious, true);
+  const a = parseJupToken(LIVE.liveAuthority, 60)!;
+  assert.equal(a.mintAuthorityActive, true);
+  assert.equal(a.freezeAuthorityActive, true);
+  const c = parseJupToken(LIVE.onCurve, 60)!;
+  assert.equal(c.graduated, false);
+  assert.ok(c.curveProgressPct! > 50 && c.curveProgressPct! < 100, `${c.curveProgressPct}`);
+  assert.equal(parseJupToken({}, 60), null);
+  assert.equal(parseJupToken({ id: 'nope' }, 60), null);
+});
+
+test('curve progress matches the on-chain reading; impossible prices are unknown', () => {
+  assert.ok(Math.abs(curveProgressFromPrice((30 * 60) / 1.073e9, 60)!) < 1e-6, 'launch price = 0%');
+  const p = (sol: number) => (((30 + sol) ** 2) / (30 * 1.073e9)) * 60;
+  assert.ok(Math.abs(curveProgressFromPrice(p(42.5), 60)! - 50) < 1e-6);
+  assert.equal(curveProgressFromPrice(1e-7, 60), null, 'below the launch price → not this curve');
+  assert.equal(curveProgressFromPrice(null, 60), null);
+});
+
+test('LIVE RugCheck: pools are not whales, authorities come from the right field, hidden fee is found', () => {
+  const two = parseRugcheckReport(LIVE.rugTWO);
+  const jup = parseJupToken(LIVE.established, 60)!;
+  assert.ok(Math.abs(two.holders!.top10Pct! - jup.top10Pct!) < 1, `RugCheck ${two.holders!.top10Pct} vs Jupiter ${jup.top10Pct}`);
+  assert.equal(two.mint!.mintAuthorityActive, false);
+  assert.equal(two.mint!.transferFeeBps, 0);
+  const bingus = parseRugcheckReport(LIVE.rugBingus);
+  assert.ok(bingus.holders!.largestNonLpWalletPct! < 10, 'its unlabelled 20.9% pool must not read as a whale');
+  const fee = parseRugcheckReport(LIVE.rugFee);
+  assert.equal(fee.mint!.transferFeeBps, 300, 'RugCheck\'s own top-level figure says 0%');
+  assert.equal(fee.mint!.feeAuthorityActive, true);
+  const gld = parseRugcheckReport(LIVE.rugLiveAuthority);
+  assert.equal(gld.mint!.mintAuthorityActive, true, 'the top-level field is an account object, not an address');
+  assert.equal(gld.mint!.freezeAuthorityActive, true);
+  assert.equal(gld.mint!.permanentDelegateActive, true);
+});
+
+test('LIVE merge: a coin gets a full, consistent picture without any API key', () => {
+  const a = mergeSources({
+    address: LIVE.established.id,
+    gmgn: emptyGmgnData(),
+    solana: { mint: null, holders: null, decimals: null, status: 'disabled' },
+    jup: parseJupToken(LIVE.established, 60),
+    audit: parseRugcheckReport(LIVE.rugTWO),
+    dex: null,
+    sellQuote: null,
+  });
+  assert.equal(a.holders!.holderCount, 11981, 'Jupiter counts current holders; RugCheck counts emptied accounts too');
+  assert.equal(a.mint!.mintAuthorityActive, false);
+  assert.equal(a.launch!.bondingCurveComplete, true);
+  assert.ok(a.market!.marketCapEur! > 1_000_000);
+  assert.ok(a.activity!.organicBuyers24h! > 0);
+  assert.equal(a.socials!.telegram, 'https://t.me/TwoStrangers_Updates');
+  assert.equal(scoreToken(a).insufficientData, false);
+});
+
+test('wallet or program? pools and lockers sit off the curve, people sit on it', () => {
+  assert.equal(isWalletAddress(LIVE.established.dev), true);
+  assert.equal(isWalletAddress('5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1'), false, 'Raydium authority');
+  assert.equal(isWalletAddress('not-an-address'), null);
+});
+
+test('real people vs bots: the ratio alone convicts only when it is extreme', () => {
+  assert.equal(assessFlow(100_000, 10_000, busy()).verdict, 'real');
+  assert.equal(assessFlow(700_000, 10_000, busy({ organicBuyers24h: 40 })).verdict, 'real');
+  assert.equal(assessFlow(300_000, 10_000, busy({ organicBuyers24h: 1 })).verdict, 'fake');
+  assert.equal(assessFlow(300_000, 10_000, null).verdict, 'unknown');
+  assert.equal(assessFlow(2_000_000, 10_000, null).verdict, 'fake');
+  assert.equal(assessFlow(20_000, 10_000, busy({ organicBuyers24h: 6 })).verdict, 'thin');
+});
+
+test('NURSERY: launches are re-measured, the dead leave, survivors stay', () => {
+  const M = 60_000;
+  const t0 = 1_800_000_000_000;
+  const n: Nursery = new Map();
+  const at = (min: number, holders: number, cap: number, mint = LIVE.established.id) =>
+    plant(n, jt({ mint, createdMs: t0, at: t0 + min * M, holderCount: holders, marketCapUsd: cap }), t0 + min * M);
+  at(0, 1, 2_000);
+  assert.equal(prune(n, t0 + M), 0, 'a brand-new coin is never judged');
+  assert.equal(due(n, t0 + 30 * M, 10).length, 1);
+  at(130, 300, 60_000);
+  assert.equal(whyDrop([...n.values()][0], t0 + 130 * M), null);
+  at(140, 300, 5_000); // -92% from its peak
+  assert.match(whyDrop([...n.values()][0], t0 + 140 * M)!, /collapsed/);
+  assert.equal(prune(n, t0 + 140 * M), 1);
+  at(130, 3, 60_000);
+  assert.match(whyDrop([...n.values()][0], t0 + 130 * M)!, /only 3 holders/);
+  n.clear();
+  plant(n, jt({ createdMs: t0, at: t0 + 9 * 60 * M }), t0 + 9 * 60 * M);
+  assert.equal(n.size, 0, 'too old for the nursery');
 });
 
 /* ── The "50% MIXED vs 30% WEAK" screenshot bug ────────────────────────── */
@@ -1181,7 +1289,7 @@ test('V2 RugCheck fallback: holders from the report, with pools / lockers / burn
     totalHolders: 2400,
     rugged: false,
     knownAccounts: { POOLOWNER: { name: 'Pump Fun AMM', type: 'AMM' }, LOCKER: { name: 'Streamflow', type: 'LOCKER' } },
-    markets: [{ pubkey: 'MKT', liquidityAAccount: 'VAULT_A', liquidityBAccount: 'VAULT_B', lp: { lpLockedPct: 100, lpLockedUSD: 50000 } }],
+    markets: [{ pubkey: 'MKT', liquidityA: 'VAULT_A', liquidityB: 'VAULT_B', liquidityAAccount: { owner: 'POOLPDA' }, lp: { lpLockedPct: 100, lpLockedUSD: 50000 } }],
     topHolders: [
       { address: 'VAULT_A', owner: 'SOMEPDA', pct: 22, insider: false }, // pool vault by address
       { address: 't1', owner: 'POOLOWNER', pct: 8, insider: false }, // pool by known owner
@@ -1200,9 +1308,10 @@ test('V2 RugCheck fallback: holders from the report, with pools / lockers / burn
   near(r.holders!.bundledLaunchPct, 4); // insider-flagged supply
   near(r.holders!.devHoldsPct, 2);
   assert.equal(r.holders!.holderCount, 2400);
-  assert.equal(r.mintAuthorityActive, false);
-  assert.equal(r.freezeAuthorityActive, false);
-  assert.equal(r.metadataMutable, false);
+  assert.equal(r.mint!.mintAuthorityActive, false);
+  assert.equal(r.mint!.freezeAuthorityActive, false);
+  assert.equal(r.mint!.metadataMutable, false);
+  assert.equal(r.mint!.transferFeeBps, null, 'extensions not in the report → unknown, not 0%');
   assert.equal(r.lpStatus, 'locked');
   assert.equal(r.rugged, false);
   assert.deepEqual(r.externalFlags, ['RugCheck: Low Liquidity']);
@@ -1211,11 +1320,11 @@ test('V2 RugCheck fallback: holders from the report, with pools / lockers / burn
 test('V2 RugCheck fallback: unknown shapes become unknown, never a fabricated verdict', () => {
   const empty = parseRugcheckReport({});
   assert.equal(empty.holders, null);
-  assert.equal(empty.mintAuthorityActive, null, 'no token object → authorities NOT attested');
+  assert.equal(empty.mint, null, 'no token object → authorities NOT attested');
   assert.equal(empty.lpStatus, null);
   assert.equal(empty.rugged, null);
   const live = parseRugcheckReport({ token: { mintAuthority: 'SomeAuthority111', freezeAuthority: null } });
-  assert.equal(live.mintAuthorityActive, true);
+  assert.equal(live.mint!.mintAuthorityActive, true);
   // A rugged verdict is a hard stop everywhere.
   const t = structuredClone(FIXTURE_NEUTRAL);
   t.audit = { rugged: true, flags: [] };
@@ -1238,47 +1347,24 @@ test('V2 speed: the mint account carries the supply (no separate supply call) an
   assert.equal(m.mint.transferFeeBps, 500);
   assert.equal(parseMintAccount(null), null);
   assert.equal(parseMintAccount({ data: { parsed: { type: 'account', info: {} } } }), null, 'a token ACCOUNT is not a mint');
-  // The newest-coins list carries full coin objects → parsed with the same parser.
-  const c = parseCoin({ symbol: 'A', created_timestamp: Date.now() - 60_000, complete: false, real_sol_reserves: 17e9, usd_market_cap: 9000, creator: 'C', bonding_curve: 'B', telegram: 'https://t.me/a' });
-  assert.equal(c.bondingCurveComplete, false);
-  near(c.curveProgressPct!, 20);
-  assert.equal(c.socials!.telegram, 'https://t.me/a');
 });
 
-test('V2 health: the public RPC refusing holder lookups is shown, and what covers for it', () => {
+test('V2 health: Jupiter failover stays green; a removed source is never green; no warnings without a problem', () => {
   const h = (key: string, recent: boolean[], blocked = false): SourceHealth => ({ key, ok: 0, fail: 0, lastOkAt: null, lastFailAt: null, lastStatus: null, recent, blocked });
-  const covered = summarizeHealth([
-    h('api.mainnet-beta.solana.com', [true, true, false, true]),
-    h('api.mainnet-beta.solana.com getTokenLargestAccounts', [false, false, false]),
-    h('api.rugcheck.xyz', [true, true, true]),
-    h('api.dexscreener.com', [true, true]),
-  ]);
-  const holders = covered.find((r) => r.id === 'holders')!;
-  assert.equal(holders.status, 'ok');
-  assert.match(holders.note!, /RugCheck is covering/);
-  assert.equal(covered.find((r) => r.id === 'prices')!.status, 'ok');
-  assert.equal(covered.find((r) => r.id === 'history')!.status, 'idle');
-
-  // A long history of successes must not hide a source that JUST started failing,
-  // and an endpoint being skipped after repeated refusals counts as down.
-  const justBroke = summarizeHealth([
-    h('api.mainnet-beta.solana.com getTokenLargestAccounts', [...Array(17).fill(true), false, false, false], true),
-    h('rpc.magicblock.app getTokenLargestAccounts', [false]),
-    h('api.rugcheck.xyz', [true, true]),
-  ]).find((r) => r.id === 'holders')!;
-  assert.match(justBroke.note!, /RugCheck is covering/);
-  // …while a second RPC that answers keeps holders green with no warning.
-  const backupRpc = summarizeHealth([
-    h('api.mainnet-beta.solana.com getTokenLargestAccounts', [false, false, false], true),
-    h('rpc.magicblock.app getTokenLargestAccounts', [true, true, true]),
-  ]).find((r) => r.id === 'holders')!;
-  assert.equal(backupRpc.status, 'ok');
-  assert.equal(backupRpc.note, null);
-
-  const broken = summarizeHealth([
-    h('api.mainnet-beta.solana.com getTokenLargestAccounts', [false, false, false]),
-    h('api.rugcheck.xyz', [false, false, false]),
-  ]).find((r) => r.id === 'holders')!;
+  const by = (raw: SourceHealth[], id: string) => summarizeHealth(raw).find((r) => r.id === id);
+  const normal = [h('lite-api.jup.ag', [true, true]), h('api.rugcheck.xyz', [true, true, true]), h('api.dexscreener.com', [true, true])];
+  assert.equal(by(normal, 'launches')!.status, 'ok');
+  assert.equal(by(normal, 'holders')!.status, 'ok');
+  assert.ok(summarizeHealth(normal).every((r) => r.note === null), 'nothing to worry about → no notes');
+  assert.equal(by(normal, 'chain'), undefined, 'no RPC row unless the user added a key');
+  assert.equal(by(normal, 'history')!.status, 'idle');
+  assert.equal(by([h('lite-api.jup.ag', [false, false, false]), h('api.jup.ag', [true, true])], 'launches')!.status, 'ok');
+  const down = by([h('lite-api.jup.ag', [false, false, false]), h('api.jup.ag', [false, false, false])], 'launches')!;
+  assert.equal(down.status, 'down');
+  assert.match(down.note!, /not answering/);
+  // A long history of successes must not hide a source that JUST started failing.
+  assert.equal(by([h('lite-api.jup.ag', [...Array(12).fill(true), ...Array(8).fill(false)])], 'launches')!.status, 'down');
+  const broken = by([h('api.rugcheck.xyz', [false, false, false])], 'holders')!;
   assert.equal(broken.status, 'down');
   assert.match(broken.note!, /Helius/);
 });
@@ -1290,7 +1376,7 @@ test('V2 Top Picks: one merged list, best first, only coins that currently pass'
   });
   const feedRow = (address: string, verdict: 'STRONG' | 'PROMISING', score: number, over: Partial<FeedRow> = {}): FeedRow => ({
     address, symbol: address, name: null, ageMinutes: 5, marketCapEur: 9000, priceUsd: null, riskScore: 10, signal: 'NEUTRAL',
-    topReason: null, qualityScore: null, grade: 38, gem: false, rugVerdict: 'UNVERIFIED', liveState: 'UNKNOWN', graduated: false,
+    topReason: null, qualityScore: null, grade: 38, gem: false, rugVerdict: 'UNVERIFIED', liveState: 'UNKNOWN', graduated: false, holderCount: 40, curveProgressPct: 12,
     narratives: [], twitter: null, tracked: false, early: { score, verdict, headline: 'x' }, insufficientData: false, unverified: true, scannedAt: 0, ...over,
   });
   const gem = (address: string, status: 'ACTIVE' | 'DROPPED'): TrackedGem => ({
@@ -1325,4 +1411,5 @@ test('V2 sizing: a ceiling from YOUR bankroll, smaller for newer coins, capped b
   assert.ok(planPosition(10_000, 2, 'young', null).maxUsd! <= 200, 'a ceiling never rounds up');
 });
 
-console.log(`\n${passed} tests passed.`);
+console.log(`\n${passed} tests passed${failed ? `, ${failed} FAILED` : ''}.`);
+if (failed > 0) process.exitCode = 1;

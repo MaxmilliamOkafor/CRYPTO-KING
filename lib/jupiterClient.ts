@@ -43,11 +43,15 @@ export async function fetchSellQuote(
   const raw = rawAmountFor(sizeUsd, priceUsd, decimals);
   if (raw === null) return null;
 
-  const url =
-    `${JUPITER.quoteUrl}?inputMint=${mint}&outputMint=${SOL_MINT}&amount=${raw}` +
+  const query =
+    `/swap/v1/quote?inputMint=${mint}&outputMint=${SOL_MINT}&amount=${raw}` +
     `&slippageBps=${JUPITER.slippageBps}&swapMode=ExactIn`;
-  const json = await fetchJson(url);
-  return parseSellQuote(json, sizeUsd);
+  for (const base of JUPITER.bases) {
+    // Jupiter answers 400 for "no route" — a real answer about the coin.
+    const q = parseSellQuote(await fetchJson(base + query), sizeUsd);
+    if (q) return q;
+  }
+  return null;
 }
 
 /** Order size in base units as an integer string (BigInt-safe), or null. */

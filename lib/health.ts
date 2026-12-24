@@ -12,7 +12,7 @@
 import type { SourceHealth } from './http.ts';
 import type { HealthRow, HealthStatus } from './types.ts';
 
-const RPC_HOST = /solana\.com$|helius-rpc\.com$|magicblock\.app$/;
+const RPC_HOST = /solana\.com$|helius-rpc\.com$/;
 
 /** Judge by the LAST few calls — "recent" has to mean now, or a source that
  *  just started failing would keep showing green on its old successes. */
@@ -27,6 +27,7 @@ function statusOf(all: boolean[]): HealthStatus {
 }
 
 export function summarizeHealth(raw: SourceHealth[]): HealthRow[] {
+  const rank: Record<HealthStatus, number> = { ok: 3, degraded: 2, down: 1, idle: 0 };
   const host = (h: string) => raw.find((r) => r.key === h);
   const recentOf = (keys: SourceHealth[]) => keys.flatMap((k) => k.recent);
   const row = (id: string, label: string, recent: boolean[], note: string | null = null): HealthRow => ({
@@ -36,41 +37,39 @@ export function summarizeHealth(raw: SourceHealth[]): HealthRow[] {
     note,
   });
 
-  const rpcHosts = raw.filter((r) => !r.key.includes(' ') && RPC_HOST.test(r.key));
+  const jup = raw.filter((r) => r.key === 'lite-api.jup.ag' || r.key === 'api.jup.ag');
+  const jupStatus = jup.length ? jup.map((r) => statusOf(r.recent)).sort((a, b) => rank[b] - rank[a])[0] : 'idle';
+  const rpcHosts = raw.filter((r) => {
+    const [h, method] = r.key.split(' ');
+    return method !== undefined && method !== 'getTokenLargestAccounts' && RPC_HOST.test(h);
+  });
   const holderRpc = raw.filter((r) => r.key.endsWith(' getTokenLargestAccounts'));
   const rug = host('api.rugcheck.xyz');
   // Per endpoint, best one wins: holders are served if ANY RPC answers. An
   // endpoint currently being skipped for this method counts as down.
-  const rank: Record<HealthStatus, number> = { ok: 3, degraded: 2, down: 1, idle: 0 };
   const perEndpoint = holderRpc.map((k) => (k.blocked ? 'down' : statusOf(k.recent)) as HealthStatus);
   const holderRpcStatus: HealthStatus = perEndpoint.length
     ? perEndpoint.reduce((best, cur) => (rank[cur] > rank[best] ? cur : best), 'idle' as HealthStatus)
     : 'idle';
   const rugStatus = statusOf(rug?.recent ?? []);
 
-  // Holders: served if EITHER the RPC or the backup auditor answers.
-  let holderStatus: HealthStatus;
-  let holderNote: string | null = null;
-  if (holderRpcStatus === 'ok') holderStatus = 'ok';
-  else if (rugStatus === 'ok' || rugStatus === 'degraded') {
-    holderStatus = holderRpcStatus === 'idle' && rugStatus === 'ok' ? 'ok' : rugStatus;
-    if (holderRpcStatus === 'down' || holderRpcStatus === 'degraded') {
-      holderNote = 'The free Solana RPC is refusing holder lookups — RugCheck is covering (full scans only).';
-    }
-  } else if (holderRpcStatus === 'idle' && rugStatus === 'idle') holderStatus = 'idle';
-  else {
-    holderStatus = holderRpcStatus === 'degraded' ? 'degraded' : 'down';
-    holderNote =
-      'Holder checks are failing, so coins will read as "not verified". A free Helius key (toolbar icon → Turbo) fixes this.';
-  }
+  // Wallet-level holder checks: the RPC or RugCheck, whichever answers. The
+  // free RPC refuses this lookup outright, so RugCheck covering it is NORMAL —
+  // no warning for something working as designed.
+  const holderStatus = rank[holderRpcStatus] >= rank[rugStatus] ? holderRpcStatus : rugStatus;
+  const holderNote =
+    holderStatus === 'down' || holderStatus === 'degraded'
+      ? 'Wallet-level holder checks are failing, so full checks will read "not verified". A free Helius key (toolbar icon → Turbo) fixes this.'
+      : null;
+  const launchNote = jupStatus === 'down' ? 'The launch source (Jupiter) is not answering. New coins resume automatically when it does.' : null;
 
   return [
-    row('launches', 'Launches', host('frontend-api-v3.pump.fun')?.recent ?? []),
-    row('prices', 'Prices', host('api.dexscreener.com')?.recent ?? []),
-    row('chain', 'Solana RPC', recentOf(rpcHosts)),
+    { id: 'launches', label: 'Launches & prices', status: jupStatus, note: launchNote },
     { id: 'holders', label: 'Holders', status: holderStatus, note: holderNote },
+    row('audit', 'Rug audit', rug?.recent ?? []),
+    // Only shown when the user has added their own RPC / Helius key.
+    ...(rpcHosts.length ? [row('chain', 'Helius RPC', recentOf(rpcHosts))] : []),
+    row('pools', 'Pools', host('api.dexscreener.com')?.recent ?? []),
     row('history', 'History', host('api.geckoterminal.com')?.recent ?? []),
-    row('audit', 'Audit', rug?.recent ?? []),
-    row('sell', 'Sell check', host('lite-api.jup.ag')?.recent ?? []),
   ];
 }

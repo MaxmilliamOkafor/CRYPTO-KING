@@ -18,6 +18,7 @@
  */
 
 import { GEM_CRITERIA, LIMITS, LIVE_FEED } from '../config.ts';
+import { assessFlow } from './activity.ts';
 import { assessLiveState } from './liveState.ts';
 import type { QualityResult, RiskResult, TokenAnalysis } from './types.ts';
 
@@ -72,6 +73,12 @@ export function gemBackgroundCheck(a: TokenAnalysis, risk: RiskResult, quality: 
     }
   }
   if (a.market?.sellSimulation?.ok === false) blockers.push('Simulated sell FAILS — honeypot.');
+  if (a.suspicious === true) blockers.push('Flagged as suspicious by Jupiter.');
+  if (a.audit?.rugged === true) blockers.push('Marked as RUGGED by RugCheck.');
+  if (a.launch?.mayhem === true) blockers.push("Mayhem mode is running — the platform's bot is moving the price.");
+  if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push('Dev is a serial launcher of coins that never graduate.');
+  const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
+  if (flow.verdict === 'fake') blockers.push(flow.note as string);
 
   // Dev-dump window: on the bonding curve, insiders can sell any second.
   if (GEM_CRITERIA.requireGraduated && a.launch?.bondingCurveComplete === false) {
@@ -96,7 +103,7 @@ export function gemBackgroundCheck(a: TokenAnalysis, risk: RiskResult, quality: 
   // a blocker, not a pass — an unchecked dev bag is exactly how a "gem" turns
   // out to have already been dumped on.
   const dev = a.holders?.devHoldsPct ?? null;
-  if (a.launch?.platform === 'pumpfun' && dev === null) {
+  if (a.launch != null && dev === null) {
     blockers.push('Dev wallet holdings not verified yet — cannot clear it as gem grade.');
   } else if (dev !== null && dev > GEM_CRITERIA.maxLargestWalletPct) {
     blockers.push(`Dev wallet holds ${dev.toFixed(1)}% (max ${GEM_CRITERIA.maxLargestWalletPct}% for gem grade).`);
@@ -113,7 +120,7 @@ export function gemBackgroundCheck(a: TokenAnalysis, risk: RiskResult, quality: 
   }
 
   // Creator history must have been checked (serial-launcher screen).
-  if (a.deployer === null || (a.deployer.priorLaunches === null && a.launch?.platform === 'pumpfun')) {
+  if (a.deployer === null || (a.deployer.priorLaunches === null && a.launch != null)) {
     blockers.push("Creator's launch history not checked yet.");
   }
 

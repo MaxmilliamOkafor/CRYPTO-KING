@@ -77,7 +77,7 @@
         <div id="health-note" class="settings-hint"></div>
 
         <h2 style="margin-top:12px">⚡ Turbo mode <span id="turbo-status" class="turbo-off">off — not required</span></h2>
-        <p class="settings-hint">Works without this. But the free public Solana RPC often <b>refuses holder lookups</b>, so the extension falls back to RugCheck (full scans only). A free Helius key (helius.dev → API Keys) makes holder checks reliable on <b>every</b> scan, scans ~3× more launches per sweep, and adds the metadata-mutability check.</p>
+        <p class="settings-hint">Everything works without this. A free Helius key (helius.dev → API Keys) lets the extension read holders and authorities <b>straight from the blockchain</b> as a second opinion, instead of relying on RugCheck alone.</p>
         <div class="settings-row">
           <input id="helius-key" type="password" placeholder="Helius API key" spellcheck="false" autocomplete="off" />
           <button id="save-key">Save</button>

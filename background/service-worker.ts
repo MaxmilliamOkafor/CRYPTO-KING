@@ -23,52 +23,44 @@ import {
   LIVE_FEED,
   LONG_HOLD,
   MOCK_MODE,
+  NURSERY,
   OUTCOME_LEDGER,
   RECENT_MAX,
   WATCHLIST,
 } from '../config.ts';
 import { classifyOutcome, computeAccuracy, computeLongHoldAccuracy, type LedgerEntry, type Outcome } from '../lib/outcomeLedger.ts';
-import {
-  fetchDailyCandles,
-  fetchNewPools,
-  fetchPool,
-  fetchRadarPools,
-  fetchTokenInfo,
-  type Candle,
-  type GeckoTokenInfo,
-  type RadarPool,
-} from '../lib/geckoClient.ts';
+import { fetchDailyCandles, type Candle } from '../lib/geckoClient.ts';
 import { assessEarlyGem, computeGemPortfolio, stageForAge } from '../lib/earlyGem.ts';
 import { summarizeHealth } from '../lib/health.ts';
 import { buildPicks } from '../lib/picks.ts';
 import { getSourceHealth } from '../lib/http.ts';
 import { quickScreen } from '../lib/radarScreen.ts';
 import { assessLongHold } from '../lib/longHold.ts';
-import { onLaunchCurve, resolveLpStatus } from '../lib/lpStatus.ts';
-import { nullDeployerAdapter, pumpfunDeployerAdapter } from '../lib/deployerClient.ts';
+import {
+  fetchJupList,
+  fetchJupRecent,
+  getJupToken,
+  peekJupToken,
+  primeJupTokens,
+  type JupToken,
+} from '../lib/jupiterTokens.ts';
+import { mergeSources } from '../lib/merge.ts';
+import { due, plant, prune, type Nursery, type Seedling } from '../lib/nursery.ts';
 import {
   fetchDexscreenerNewSolana,
   fetchDexscreenerToken,
   fetchDexscreenerBoostedSolana,
   fetchPairBaseTokens,
-  lookupDexscreenerToken,
-  peekDexscreenerToken,
-  primeDexscreenerTokens,
-  type DexTokenMarket,
 } from '../lib/dexscreenerClient.ts';
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
-import { fetchSellQuote, type SellQuote } from '../lib/jupiterClient.ts';
+import { fetchSellQuote } from '../lib/jupiterClient.ts';
 import { computeKingGrade, gradeLabel } from '../lib/kingGrade.ts';
 import { assessLiveState } from '../lib/liveState.ts';
-import { matchNarratives } from '../lib/narratives.ts';
-import { emptyGmgnData, fetchGmgnData, parseGmgn, type GmgnData, type GmgnRaw } from '../lib/gmgnClient.ts';
-import { fetchPumpfunData, fetchPumpfunNewCoins, type PumpfunData } from '../lib/pumpfunClient.ts';
+import { emptyGmgnData, parseGmgn, type GmgnRaw } from '../lib/gmgnClient.ts';
 import { scoreQuality } from '../lib/qualityScorer.ts';
 import { scoreToken } from '../lib/riskScorer.ts';
 import { assessRugPotential } from '../lib/rugPotential.ts';
 import {
-  effectiveConcurrency,
-  effectiveScanBudget,
   getSettings,
   hasHelius,
   hasX,
@@ -79,8 +71,9 @@ import {
 } from '../lib/settings.ts';
 import { fetchXBuzz } from '../lib/twitterClient.ts';
 import { computeWatchAlerts } from '../lib/watchAlerts.ts';
-import { EMPTY_AUDIT, rugcheckAdapter, type AuditData } from '../lib/rugcheckClient.ts';
-import { fetchSolanaData, primeMintInfos, type SolanaData } from '../lib/solanaClient.ts';
+import { fixtureForAddress } from '../mock/fixtures.ts';
+import { EMPTY_AUDIT, rugcheckAdapter } from '../lib/rugcheckClient.ts';
+import { fetchSolanaData, peekMintInfo, primeMintInfos } from '../lib/solanaClient.ts';
 import type {
   AccuracyResponse,
   AnalyzeResponse,
@@ -96,8 +89,6 @@ import type {
   LongHoldLedgerEntry,
   LongHoldResponse,
   LongHoldResult,
-  MarketInfo,
-  MintInfo,
   QualityResult,
   RadarResponse,
   RadarRow,
@@ -134,32 +125,17 @@ const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<AnalyzeResponse>>();
 
 /**
- * Overlay the latest DexScreener market data onto a cached analysis and
- * re-score it (the scorers are pure and cheap). The structural scan (mint,
- * holders, LP) is good for minutes; the MARKET can collapse in seconds — so a
- * coin that rugs after it was first scanned must not keep its old grade.
+ * Chrome shuts an idle extension worker down after ~30s, and network requests
+ * alone don't count as activity. A scan that outlives that was silently killed
+ * half-way. While `job` runs, a trivial extension call every 20s keeps it up.
  */
-function refreshMarket(entry: CacheEntry): CacheEntry {
-  const dex = peekDexscreenerToken(entry.analysis.identity.address); // primed by the sweep; no network
-  if (!dex) return entry;
-  const prev = entry.analysis.market;
-  const market: MarketInfo = {
-    priceEur: dex.priceUsd ?? prev?.priceEur ?? null,
-    marketCapEur: dex.marketCapUsd ?? prev?.marketCapEur ?? null,
-    liquidityEur: dex.liquidityUsd ?? prev?.liquidityEur ?? null,
-    volume24hEur: dex.volume24hUsd ?? prev?.volume24hEur ?? null,
-    lpStatus: prev?.lpStatus ?? 'unknown',
-    sellSimulation: prev?.sellSimulation ?? null,
-    priceChange1h: dex.priceChange1h,
-    priceChange6h: dex.priceChange6h,
-    priceChange24h: dex.priceChange24h,
-    buys1h: dex.buys1h,
-    sells1h: dex.sells1h,
-  };
-  const analysis: TokenAnalysis = { ...entry.analysis, market };
-  const next: CacheEntry = { ...entry, analysis, risk: scoreToken(analysis), quality: scoreQuality(analysis) };
-  cache.set(analysis.identity.address, next);
-  return next;
+async function keepAlive<T>(job: () => Promise<T>): Promise<T> {
+  const beat = setInterval(() => void chrome.runtime.getPlatformInfo(), 20_000);
+  try {
+    return await job();
+  } finally {
+    clearInterval(beat);
+  }
 }
 
 chrome.runtime.onMessage.addListener((msg: BgRequest, _sender, sendResponse) => {
@@ -202,7 +178,7 @@ async function handle(
 > {
   switch (msg.type) {
     case 'ANALYZE_TOKEN':
-      return analyzeToken(msg.address, msg.force === true, msg.rawGmgn);
+      return keepAlive(() => analyzeToken(msg.address, msg.force === true, msg.rawGmgn, msg.lite === true));
     case 'GET_RECENT': {
       const recent = await loadRecent();
       return { ok: true, recent };
@@ -261,9 +237,9 @@ async function handle(
       const { gems } = await loadGems();
       return {
         ok: true,
-        picks: buildPicks(gems, radar.ok ? radar.rows : [], [...feed.values()]),
+        picks: buildPicks(gems, radar.ok ? radar.rows : [], feedRows),
         watching: radar.ok ? radar.watching : 0,
-        scannedLaunches: feed.size,
+        scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null,
       };
     }
@@ -287,8 +263,33 @@ async function handle(
 
 /* ── Live feed: real-time auto-scan of the newest launches ─────────────── */
 
-const feed = new Map<string, FeedRow>();
-const notified = new Set<string>(); // mints already desktop-notified
+/* Every launch of the last few hours, being re-measured as it grows. Survives
+ * worker restarts (session storage), so the feed never starts from zero. */
+const NURSERY_KEY = 'ck:nursery';
+let nursery: Nursery | null = null;
+let nurseryLoading: Promise<Nursery> | null = null;
+let nurserySavedAt = 0;
+/** Launches seen since the worker started — shown in the status line. */
+let launchesSeen = 0;
+
+function loadNursery(): Promise<Nursery> {
+  if (nursery) return Promise.resolve(nursery);
+  nurseryLoading ??= chrome.storage.session.get(NURSERY_KEY).then((d) => {
+    const v = d[NURSERY_KEY] as { seen?: number; coins?: Seedling[] } | undefined;
+    nursery ??= new Map((v?.coins ?? []).map((c) => [c.mint, c]));
+    launchesSeen = Math.max(launchesSeen, v?.seen ?? 0);
+    return nursery;
+  });
+  return nurseryLoading;
+}
+
+async function saveNursery(n: Nursery): Promise<void> {
+  if (Date.now() - nurserySavedAt < 25_000) return;
+  nurserySavedAt = Date.now();
+  await chrome.storage.session.set({ [NURSERY_KEY]: { seen: launchesSeen, coins: [...n.values()] } });
+}
+
+let feedRows: FeedRow[] = [];
 let feedInFlight: Promise<LiveFeedResponse> | null = null;
 /** When the last feed sweep ran — the gem alarm runs one if nothing else has. */
 let lastFeedSweepAt = 0;
@@ -297,159 +298,118 @@ let lastFeedSweepAt = 0;
 function getLiveFeed(): Promise<LiveFeedResponse> {
   if (!LIVE_FEED.enabled) return Promise.resolve({ ok: false, error: 'Live feed disabled in config.' });
   if (feedInFlight) return feedInFlight;
-  feedInFlight = doLiveFeedSweep().finally(() => {
+  // Several open tabs poll independently; one sweep per interval serves all.
+  if (feedRows.length > 0 && Date.now() - lastFeedSweepAt < LIVE_FEED.pollIntervalMs * 0.8) return Promise.resolve(feedResponse());
+  feedInFlight = keepAlive(doLiveFeedSweep).finally(() => {
     feedInFlight = null;
   });
   return feedInFlight;
 }
 
+function feedResponse(): LiveFeedResponse {
+  return { ok: true, feed: feedRows, source: 'ok', watching: nursery?.size ?? 0, launchesSeen };
+}
+
+/**
+ * One sweep = one "newest launches" request plus up to two 99-coin re-measure
+ * requests, whatever the number of coins. Every watched coin is then scored
+ * from that data with no further network calls.
+ */
 async function doLiveFeedSweep(): Promise<LiveFeedResponse> {
+  if (MOCK_MODE) return { ok: false, error: 'Live feed needs live mode (MOCK_MODE=false).' };
   lastFeedSweepAt = Date.now();
-  // Pull fresh launches (pump.fun, newest-created) AND established/migrated
-  // Solana tokens (DexScreener) so the feed covers both brand-new coins and
-  // graduated ones — merged, de-duplicated, pump.fun entries first.
-  const [pumpCoins, dexAddrs] = await Promise.all([
-    fetchPumpfunNewCoins(LIVE_FEED.fetchCount),
-    fetchDexscreenerNewSolana(LIVE_FEED.fetchCount),
-  ]);
-  const seen = new Set<string>();
-  const coins: Array<{ mint: string; symbol: string | null; name: string | null; createdMs: number | null }> = [];
-  for (const c of pumpCoins) {
-    if (seen.has(c.mint)) continue;
-    seen.add(c.mint);
-    coins.push(c);
+  const n = await loadNursery();
+  const now = Date.now();
+
+  const recent = await fetchJupRecent();
+  for (const j of recent ?? []) {
+    if (!n.has(j.mint)) launchesSeen++;
+    plant(n, j, now);
   }
-  for (const mint of dexAddrs) {
-    if (seen.has(mint)) continue;
-    seen.add(mint);
-    coins.push({ mint, symbol: null, name: null, createdMs: null });
+  await primeJupTokens(due(n, now, NURSERY.recheckPerSweep), true);
+  for (const mint of [...n.keys()]) {
+    const j = peekJupToken(mint);
+    if (j) plant(n, j, now);
   }
-  if (coins.length === 0 && feed.size === 0) {
-    return {
-      ok: false,
-      error: MOCK_MODE ? 'Live feed needs live mode (MOCK_MODE=false).' : 'Live launch source unavailable right now.',
-    };
+  prune(n, now);
+  await saveNursery(n);
+
+  if (recent === null && n.size === 0) {
+    return { ok: false, error: 'The launch source (Jupiter) is not answering right now — retrying automatically.' };
   }
 
-  // Age existing rows by the time elapsed since their scan, then prune stale ones.
-  for (const [mint, row] of feed) {
-    if (row.ageMinutes !== null) {
-      row.ageMinutes += (Date.now() - row.scannedAt) / 60_000;
-      row.scannedAt = Date.now();
-      if (row.ageMinutes > LIVE_FEED.maxAgeMinutes) feed.delete(mint);
-    }
+  const scored = [...n.values()].map((s) => ({ mint: s.mint, j: s.j, entry: liteEntry(s.j) }));
+  // Token-2022 traps aren't in Jupiter's data. One RPC call covers the best 99,
+  // then those are re-scored with the on-chain facts.
+  const best = scored
+    .map((x) => ({ x, early: earlyFor(x.entry) }))
+    .sort((a, b) => (b.early.score ?? 0) - (a.early.score ?? 0))
+    .slice(0, 99);
+  await primeMintInfos(best.map((b) => b.x.mint));
+  for (const b of best) b.x.entry = liteEntry(b.x.j);
+
+  // The list: the strongest coins, plus the newest so launches stay visible.
+  const top = best.slice(0, LIVE_FEED.maxRows).map((b) => b.x);
+  const newest = [...scored].sort((a, b) => (b.j.createdMs ?? 0) - (a.j.createdMs ?? 0)).slice(0, 20);
+  const rows = new Map<string, FeedRow>();
+  for (const x of [...top, ...newest]) {
+    // A coin that was fully scanned recently keeps that richer result.
+    const full = cache.get(x.mint);
+    const entry = full && !full.lite && now - full.at < CACHE_TTL_MS ? full : x.entry;
+    rows.set(x.mint, feedRowOf(x.mint, entry));
   }
+  feedRows = [...rows.values()];
+  for (const r of feedRows) maybeNotifyGem(r);
 
-  // Phase 1 — scan not-yet-cached coins LITE, up to the per-poll budget, using
-  // a concurrency pool (the per-host RPC rate limiter still paces the actual
-  // calls, so this parallelizes waiting, not hammering). NEWEST coins win the
-  // budget first — a launch seconds old gets scanned within one poll, so you
-  // catch it while it's still fresh instead of after a backlog of older coins.
-  const toScan = coins
-    .filter((c) => {
-      const cached = cache.get(c.mint);
-      return !(cached && Date.now() - cached.at < CACHE_TTL_MS);
-    })
-    .sort((a, b) => (b.createdMs ?? 0) - (a.createdMs ?? 0))
-    .slice(0, effectiveScanBudget()); // 3× more coins per poll when a Helius key is set
+  // 🌱 Spot early gems (full checks run in the background so the feed isn't held up).
+  queueSeedCandidates(best.map((b) => ({ mint: b.x.mint, entry: b.x.entry })));
+  return feedResponse();
+}
 
-  // Market data for the WHOLE sweep in a couple of batched DexScreener calls
-  // (30 mints each). Without this, lite scans had no liquidity / price change /
-  // buy-sell flow, so "already rugged" and "dumping right now" could never be
-  // detected in the feed — the exact way coins that had already rugged were
-  // being surfaced. Rows already in the feed are refreshed too, so a coin that
-  // rugs AFTER it was scanned drops out instead of lingering with a stale grade.
-  await primeDexscreenerTokens([...coins.map((c) => c.mint), ...feed.keys()]);
-  // …and every mint account for this sweep in ONE RPC call (not one per coin).
-  await primeMintInfos(toScan.map((c) => c.mint));
-  let scannedThisPoll = toScan.length;
-  let next = 0;
-  const worker = async () => {
-    while (next < toScan.length) {
-      const c = toScan[next++];
-      await analyzeToken(c.mint, false, undefined, /*lite*/ true);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(effectiveConcurrency(), toScan.length) }, worker));
+/** Score a coin from Jupiter + already-loaded chain data. No network. */
+function liteEntry(j: JupToken): CacheEntry {
+  const analysis = mergeSources({
+    address: j.mint,
+    gmgn: emptyGmgnData(),
+    solana: peekMintInfo(j.mint),
+    jup: j,
+    audit: { ...EMPTY_AUDIT, status: 'disabled' },
+    dex: null,
+    sellQuote: null,
+  });
+  return { analysis, risk: scoreToken(analysis), quality: scoreQuality(analysis), at: Date.now(), lite: true };
+}
 
-  // Phase 2 — build rows; auto-upgrade a bounded number of promising lite
-  // results to FULL background checks so real gems can surface.
-  let fullUpgradesThisPoll = 0;
-  const seedPool: Array<{ mint: string; entry: CacheEntry }> = [];
-  for (const c of coins) {
-    let entry = cache.get(c.mint);
-    if (!entry) continue;
-    entry = refreshMarket(entry); // re-check DEAD / DUMPING every sweep
-
-    // Auto-upgrade: graduated + low-risk + some quality on the lite pass →
-    // run the full background check now so a real gem can actually surface.
-    if (
-      entry.lite &&
-      fullUpgradesThisPoll < 3 &&
-      !entry.risk.insufficientData &&
-      entry.risk.riskScore <= LIVE_FEED.notifyMaxScore &&
-      entry.analysis.launch?.bondingCurveComplete !== false
-    ) {
-      fullUpgradesThisPoll++;
-      await analyzeToken(c.mint, false, undefined, /*lite*/ false);
-      entry = cache.get(c.mint) ?? entry;
-    }
-
+function feedRowOf(mint: string, entry: CacheEntry): FeedRow {
+  const { analysis: a, risk, quality } = entry;
+  const early = earlyFor(entry);
+  return {
+    address: mint,
+    symbol: a.identity.symbol,
+    name: a.identity.name,
+    ageMinutes: a.identity.ageMinutes,
+    marketCapEur: a.market?.marketCapEur ?? null,
+    priceUsd: a.market?.priceEur != null ? a.market.priceEur / EUR_PER_USD : null,
+    riskScore: risk.riskScore,
+    signal: risk.signal,
+    topReason: risk.reasons[0]?.text ?? null,
+    qualityScore: quality.insufficientData ? null : quality.qualityScore,
+    grade: computeKingGrade(a, risk, quality).grade,
     // Gem verdict strictly requires full-scan data (never lite).
-    const verdict = entry.lite
-      ? { gem: false, blockers: ['Full background check pending.'] }
-      : gemBackgroundCheck(entry.analysis, entry.risk, entry.quality);
-    const kingGrade = computeKingGrade(entry.analysis, entry.risk, entry.quality);
-    const rug = assessRugPotential(entry.analysis, entry.risk);
-
-    const row: FeedRow = {
-      address: c.mint,
-      symbol: entry.analysis.identity.symbol ?? c.symbol,
-      name: entry.analysis.identity.name ?? c.name,
-      ageMinutes:
-        entry.analysis.identity.ageMinutes ?? (c.createdMs ? Math.max(0, (Date.now() - c.createdMs) / 60_000) : null),
-      marketCapEur: entry.analysis.market?.marketCapEur ?? null,
-      priceUsd:
-        entry.analysis.market?.priceEur != null ? entry.analysis.market.priceEur / EUR_PER_USD : null,
-      riskScore: entry.risk.riskScore,
-      signal: entry.risk.signal,
-      topReason: entry.risk.reasons[0]?.text ?? null,
-      qualityScore: entry.quality.insufficientData ? null : entry.quality.qualityScore,
-      grade: kingGrade.grade,
-      gem: verdict.gem,
-      rugVerdict: rug.verdict,
-      liveState: assessLiveState(entry.analysis.market).state,
-      graduated: entry.analysis.launch?.bondingCurveComplete ?? null,
-      narratives: entry.analysis.narratives,
-      twitter: entry.analysis.socials?.twitter ?? null,
-      tracked: trackedMints.has(c.mint),
-      early: earlyForFeed(entry),
-      insufficientData: entry.risk.insufficientData,
-      unverified:
-        entry.analysis.holders === null ||
-        !entry.analysis.market ||
-        entry.analysis.market.lpStatus === 'unknown',
-      scannedAt: Date.now(),
-    };
-    feed.set(c.mint, row);
-    maybeNotifyLowRisk(row);
-    seedPool.push({ mint: c.mint, entry });
-  }
-  // 🌱 Spot early gems among this sweep's launches (full checks run in the
-  // background so the feed response isn't held up).
-  queueSeedCandidates(seedPool);
-
-  // Newest first, capped.
-  const rows = [...feed.values()]
-    .sort((a, b) => (a.ageMinutes ?? 1e9) - (b.ageMinutes ?? 1e9))
-    .slice(0, LIVE_FEED.maxRows);
-  // Keep the map bounded too.
-  if (feed.size > LIVE_FEED.maxRows * 2) {
-    const keep = new Set(rows.map((r) => r.address));
-    for (const k of feed.keys()) if (!keep.has(k)) feed.delete(k);
-  }
-
-  return { ok: true, feed: rows, source: MOCK_MODE ? 'mock' : 'ok', scannedThisPoll };
+    gem: !entry.lite && gemBackgroundCheck(a, risk, quality).gem,
+    rugVerdict: assessRugPotential(a, risk).verdict,
+    liveState: assessLiveState(a.market).state,
+    graduated: a.launch?.bondingCurveComplete ?? null,
+    holderCount: a.holders?.holderCount ?? null,
+    curveProgressPct: a.launch?.curveProgressPct ?? null,
+    narratives: a.narratives,
+    twitter: a.socials?.twitter ?? null,
+    tracked: trackedMints.has(mint),
+    early: { score: early.score, verdict: early.verdict, headline: early.disqualifiers[0] ?? early.strengths[0] ?? early.concerns[0] ?? null },
+    insufficientData: risk.insufficientData,
+    unverified: entry.lite || a.holders?.largestNonLpWalletPct == null || a.market === null,
+    scannedAt: Date.now(),
+  };
 }
 
 /**
@@ -457,22 +417,25 @@ async function doLiveFeedSweep(): Promise<LiveFeedResponse> {
  * (graduated, LP secured, no whale wallet, creator history screened). Fires
  * once per mint; copy stays risk-framed — "passed checks", never "buy".
  */
-function maybeNotifyLowRisk(row: FeedRow): void {
-  if (!LIVE_FEED.notifyLowRisk || MOCK_MODE) return;
-  if (!row.gem) return;
-  if (notified.has(row.address)) return;
-  notified.add(row.address);
-  if (notified.size > 500) notified.clear(); // bounded memory; duplicate ping is harmless
-
-  const sym = row.symbol ?? `${row.address.slice(0, 4)}…${row.address.slice(-4)}`;
-  chrome.notifications.create(`ck-${row.address}`, {
-    type: 'basic',
-    iconUrl: ICON_URL,
-    // King Grade only — one number, higher = better. (This used to append the
-    // raw risk score, which runs the OPPOSITE direction.)
-    title: `💎 ${sym} — King Grade ${row.grade ?? '?'}% ${gradeLabel(row.grade)}`,
-    message:
-      'Graduated, LP secured, no whale wallet, creator screened. Still speculative — research it yourself. Click to open on GMGN.',
+const GEM_NOTIFIED_KEY = 'ck:gem-notified';
+function maybeNotifyGem(row: FeedRow): void {
+  if (!LIVE_FEED.notifyLowRisk || !row.gem) return;
+  void withLock(GEM_NOTIFIED_KEY, async () => {
+    // Persisted: the worker restarts many times a day, and an in-memory list
+    // meant the same coin could alert again after every restart.
+    const d = await chrome.storage.local.get(GEM_NOTIFIED_KEY);
+    const seen = Array.isArray(d[GEM_NOTIFIED_KEY]) ? (d[GEM_NOTIFIED_KEY] as string[]) : [];
+    if (seen.includes(row.address)) return;
+    await chrome.storage.local.set({ [GEM_NOTIFIED_KEY]: [...seen, row.address].slice(-500) });
+    const sym = row.symbol ?? `${row.address.slice(0, 4)}…${row.address.slice(-4)}`;
+    chrome.notifications.create(`ck-${row.address}`, {
+      type: 'basic',
+      iconUrl: ICON_URL,
+      // King Grade only — one number, higher = better.
+      title: `💎 ${sym} — King Grade ${row.grade ?? '?'}% ${gradeLabel(row.grade)}`,
+      message:
+        'Graduated, LP secured, no whale wallet, creator screened. Still speculative — research it yourself. Click to open on GMGN.',
+    });
   });
 }
 
@@ -506,322 +469,68 @@ async function analyzeToken(address: string, force: boolean, rawGmgn?: unknown, 
 
 async function doAnalyze(address: string, rawGmgn?: unknown, lite = false, force = false): Promise<AnalyzeResponse> {
   try {
-    // GMGN: prefer the raw payload the content script fetched same-origin (cookies
-    // apply, dodges Cloudflare); otherwise fetch it here (mock mode, or the popup
-    // which isn't running on gmgn.ai). Lite feed scans skip GMGN entirely — the
-    // cross-origin fetch would be Cloudflare-challenged anyway and each attempt
-    // burns ~2.4s of the gmgn.ai rate-limit budget.
-    const gmgnPromise =
-      !MOCK_MODE && rawGmgn
-        ? Promise.resolve(parseGmgn(rawGmgn as GmgnRaw))
-        : lite && !MOCK_MODE
-          ? Promise.resolve(emptyGmgnData())
-          : fetchGmgnData(address);
-    // pump.fun goes first: its bonding-curve accounts feed the lite holder scan
-    // (excluded from concentration math so the curve doesn't read as a whale).
-    const pumpfun = await fetchPumpfunData(address, force);
-    // Remaining adapters degrade to honest "unavailable" internally; Promise.all is safe.
-    // DexScreener gives authoritative USD price/mcap/liquidity for LISTED coins
-    // (fresh on-curve coins aren't listed yet → null, cached as a real answer).
-    const [gmgn, solana, audit, dexMarket] = await Promise.all([
-      gmgnPromise,
-      fetchSolanaData(address, lite, pumpfun.bondingCurveAccounts, pumpfun.creator, pumpfun.bondingCurveComplete, force),
-      // RugCheck = LP lock status off gmgn.ai. Full scans only: one more
-      // rate-limited call per coin would stall the lite feed sweep.
-      lite
-        ? Promise.resolve<AuditData>({ ...EMPTY_AUDIT, status: 'disabled' })
-        : rugcheckAdapter.fetchAudit(address, pumpfun.bondingCurveAccounts, pumpfun.creator),
-      // Always fetched: served from the sweep's batch cache for lite scans, so
-      // rug/dump detection runs on EVERY coin, not just the ones you open.
-      fetchDexscreenerToken(address, force), // forced scans bypass the 60s market cache
-    ]);
-    // Full scans check the creator's launch history (serial-deployer signal);
-    // lite feed sweeps skip it to stay within the per-poll budget. Either way,
-    // the persistent creator memory backfills when the endpoint fails.
-    let deployerHist = lite
-      ? await nullDeployerAdapter.fetchDeployerHistory(address, pumpfun.creator)
-      : await pumpfunDeployerAdapter.fetchDeployerHistory(address, pumpfun.creator);
-    deployerHist = await applyCreatorMemory(pumpfun.creator, deployerHist);
-
-    // "Can I actually sell?" — a Jupiter sell QUOTE for the user's reference
-    // position (read-only; never a swap). Full scans only, and only when GMGN
-    // didn't already answer: it's one more rate-limited call.
-    const sellQuote =
-      lite || gmgn.isHoneypot !== null || gmgn.sellSlippagePct !== null
-        ? null
-        : await fetchSellQuote(
-            address,
-            dexMarket?.priceUsd ?? gmgn.priceEur ?? pumpfun.priceEur,
-            solana.decimals,
-            EXIT_REALITY.referencePositionUsd,
-          );
-
-    const analysis = mergeSources(address, gmgn, solana, pumpfun, audit, deployerHist.deployer, dexMarket, sellQuote, {
-      gmgn: gmgn.status,
-      solana: solana.status,
-      pumpfun: pumpfun.status,
-      rugcheck: audit.status,
-      deployer: deployerHist.status,
-    });
-
-    if (DEBUG) {
-      console.log('[CRYPTO-KING] merged analysis', address, {
-        market: analysis.market,
-        pumpfunMcap: pumpfun.marketCapEur,
-        dexMarket,
-        mint: analysis.mint,
-        holders: analysis.holders,
-      });
+    if (MOCK_MODE) {
+      const analysis = fixtureForAddress(address);
+      return { ok: true, analysis, risk: scoreToken(analysis), quality: scoreQuality(analysis), mock: true };
     }
+
+    // Light scan (page badges, lists): everything from one shared batch request.
+    if (lite) {
+      const j = await jupBatched(address);
+      if (j) {
+        const entry = liteEntry(j);
+        cache.set(address, entry);
+        return { ok: true, analysis: entry.analysis, risk: entry.risk, quality: entry.quality, mock: false };
+      }
+      // Not indexed by Jupiter → fall through to the full scan.
+    }
+
+    const jup = await getJupToken(address, force);
+    const [solana, audit, dex] = await Promise.all([
+      fetchSolanaData(address, jup?.dev ?? null, force),
+      rugcheckAdapter.fetchAudit(address, jup?.dev ?? null),
+      fetchDexscreenerToken(address, force), // socials + which venue the pool is on
+    ]);
+    // GMGN only when the page itself supplied it (gmgn.ai, same-origin): it
+    // refuses background requests, and trying cost seconds on every scan.
+    const gmgn = rawGmgn ? parseGmgn(rawGmgn as GmgnRaw) : emptyGmgnData();
+
+    // "Can I actually sell?" — a read-only sell QUOTE, never a swap.
+    const sellQuote =
+      gmgn.isHoneypot !== null || gmgn.sellSlippagePct !== null
+        ? null
+        : await fetchSellQuote(address, jup?.priceUsd ?? dex?.priceUsd ?? gmgn.priceEur, solana.decimals ?? jup?.decimals ?? null, EXIT_REALITY.referencePositionUsd);
+
+    const analysis = mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote });
+    if (DEBUG) console.log('[CRYPTO-KING] merged analysis', address, { analysis, jup, dex, audit });
+
     const risk = scoreToken(analysis);
     const quality = scoreQuality(analysis);
-    cache.set(address, { analysis, risk, quality, at: Date.now(), lite });
-    // Lite feed sweeps would flush the user's own browsing history out of the
-    // dashboard's capped recent list — only full scans are recorded there.
-    if (!lite) {
-      await saveRecent(analysis, risk, quality);
-      // Every full grade is a prediction — log it so it can be scored later.
-      await recordPrediction(analysis, computeKingGrade(analysis, risk, quality).grade, assessRugPotential(analysis, risk).verdict);
-    }
-    return { ok: true, analysis, risk, quality, mock: MOCK_MODE };
+    if (cache.size > 1500) cache.clear();
+    cache.set(address, { analysis, risk, quality, at: Date.now(), lite: false });
+    await saveRecent(analysis, risk, quality);
+    // Every full grade is a prediction — log it so it can be scored later.
+    await recordPrediction(analysis, computeKingGrade(analysis, risk, quality).grade, assessRugPotential(analysis, risk).verdict);
+    return { ok: true, analysis, risk, quality, mock: false };
   } catch (err) {
     console.error('[CRYPTO-KING] analysis failed:', err);
     return { ok: false, error: 'Analysis failed — data unavailable.' };
   }
 }
 
-/* ── Merge with explicit precedence ───────────────────────────────────── */
-
-function mergeSources(
-  address: string,
-  gmgn: GmgnData,
-  solana: SolanaData,
-  pumpfun: PumpfunData,
-  audit: AuditData,
-  deployer: TokenAnalysis['deployer'],
-  dexMarket: DexTokenMarket | null,
-  sellQuote: SellQuote | null,
-  sources: TokenAnalysis['sources'],
-): TokenAnalysis {
-  // In mock mode the fixture IS the truth — the mock adapters all slice the
-  // same fixture, so merging them reconstructs it faithfully.
-
-  /* mint: on-chain RPC is authoritative; GMGN fills gaps. */
-  let mint: MintInfo | null = solana.mint;
-  const auditHasAuth = audit.mintAuthorityActive !== null || audit.freezeAuthorityActive !== null;
-  if (!mint && (auditHasAuth || gmgn.mintRenounced !== null || gmgn.freezeRenounced !== null || gmgn.taxBps !== null)) {
-    // RPC didn't answer: RugCheck's read of the mint account first, then GMGN.
-    mint = {
-      mintAuthorityActive: audit.mintAuthorityActive ?? (gmgn.mintRenounced === null ? null : !gmgn.mintRenounced),
-      freezeAuthorityActive:
-        audit.freezeAuthorityActive ??
-        (gmgn.freezeRenounced !== null ? !gmgn.freezeRenounced : gmgn.isBlacklist === true ? true : null),
-      metadataMutable: audit.metadataMutable,
-      isToken2022: pumpfun.isToken2022,
-      transferFeeBps: gmgn.taxBps,
-      feeAuthorityActive: gmgn.feeAuthorityActive,
-      // Extension traps need the on-chain mint account; unknown via GMGN alone.
-      permanentDelegateActive: null,
-      transferHookActive: null,
-      defaultAccountFrozen: null,
-      nonTransferable: null,
-    };
-  } else if (mint) {
-    // RPC verdicts stand; GMGN only fills fields the RPC couldn't produce.
-    mint = {
-      ...mint,
-      // Mutability needs a DAS RPC (Helius) — RugCheck reads it keylessly.
-      metadataMutable: mint.metadataMutable ?? audit.metadataMutable,
-      transferFeeBps: mint.transferFeeBps ?? gmgn.taxBps,
-      feeAuthorityActive: mint.feeAuthorityActive ?? gmgn.feeAuthorityActive,
-      isToken2022: mint.isToken2022 ?? pumpfun.isToken2022,
-    };
-  }
-
-  /* holders: RPC concentration math wins (pools excluded structurally); when
-   * the RPC refuses the holder lookup — the free public one usually does —
-   * RugCheck's top-holder list fills in, so concentration is still VERIFIED
-   * instead of "unknown". RugCheck also supplies what only it has: insider-
-   * held supply and the holder count. GMGN fills what's left on gmgn.ai. */
-  const sh = solana.holders;
-  const ah = audit.holders;
-  const holders =
-    sh || ah || gmgn.top10Pct !== null || gmgn.holderCount !== null
-      ? {
-          holderCount: gmgn.holderCount ?? ah?.holderCount ?? sh?.holderCount ?? null,
-          top5Pct: sh?.top5Pct ?? ah?.top5Pct ?? null,
-          top10Pct: sh?.top10Pct ?? ah?.top10Pct ?? gmgn.top10Pct,
-          largestNonLpWalletPct: sh?.largestNonLpWalletPct ?? ah?.largestNonLpWalletPct ?? null,
-          bundledLaunchPct: sh?.bundledLaunchPct ?? ah?.bundledLaunchPct ?? gmgn.sniperHoldPct,
-          smartMoneyPct: sh?.smartMoneyPct ?? null,
-          devHoldsPct: sh?.devHoldsPct ?? ah?.devHoldsPct ?? null,
-        }
-      : null;
-
-  /* market: GMGN primary; pump.fun fills mcap; RugCheck may settle LP status. */
-  // GMGN → pump.fun protocol burn (graduated + migration venue) → RugCheck.
-  const lpStatus = resolveLpStatus({
-    gmgn: gmgn.lpStatus,
-    pumpGraduated: pumpfun.status === 'ok' ? pumpfun.bondingCurveComplete : null,
-    deepestDexId: dexMarket?.dexId ?? null,
-    audit: audit.lpStatus,
+/** Light scans arrive one per badge. Collect them for a moment and fetch them
+ *  together: a page of 80 coins becomes one request instead of 80. */
+let jupWaiting: Array<{ mint: string; done: (j: JupToken | null) => void }> = [];
+function jupBatched(mint: string): Promise<JupToken | null> {
+  return new Promise((done) => {
+    jupWaiting.push({ mint, done });
+    if (jupWaiting.length > 1) return;
+    setTimeout(() => {
+      const batch = jupWaiting;
+      jupWaiting = [];
+      void primeJupTokens(batch.map((b) => b.mint)).finally(() => batch.forEach((b) => b.done(peekJupToken(b.mint) ?? null)));
+    }, 200);
   });
-  // Sell simulation precedence: GMGN's honeypot verdict (it simulates the
-  // actual sell tx) → GMGN slippage → a real Jupiter route with its price
-  // impact → GMGN "not a honeypot" alone → unknown. Jupiter only ever adds
-  // POSITIVE evidence (a route exists); "no route" stays unknown, never "fail".
-  const sellSimulation: MarketInfo['sellSimulation'] =
-    gmgn.isHoneypot === true
-      ? { ok: false, slippagePct: gmgn.sellSlippagePct }
-      : gmgn.sellSlippagePct !== null
-        ? { ok: true, slippagePct: gmgn.sellSlippagePct }
-        : sellQuote !== null
-          ? { ok: true, slippagePct: sellQuote.priceImpactPct }
-          : gmgn.isHoneypot === false
-            ? { ok: true, slippagePct: null }
-            : null;
-  // Market data precedence for price/mcap/liquidity: DexScreener first — it
-  // returns authoritative USD values that MATCH the sites (no derivation) — then
-  // GMGN (same-origin), then pump.fun (derived). Values are USD (EUR_PER_USD=1).
-  const hasMarket =
-    dexMarket !== null ||
-    gmgn.marketCapEur !== null ||
-    gmgn.liquidityEur !== null ||
-    pumpfun.marketCapEur !== null ||
-    lpStatus !== 'unknown';
-  const market: MarketInfo | null = hasMarket
-    ? {
-        priceEur: dexMarket?.priceUsd ?? gmgn.priceEur ?? pumpfun.priceEur,
-        marketCapEur: dexMarket?.marketCapUsd ?? gmgn.marketCapEur ?? pumpfun.marketCapEur,
-        liquidityEur: dexMarket?.liquidityUsd ?? gmgn.liquidityEur,
-        volume24hEur: dexMarket?.volume24hUsd ?? gmgn.volume24hEur,
-        lpStatus,
-        sellSimulation,
-        priceChange1h: dexMarket?.priceChange1h ?? null,
-        priceChange6h: dexMarket?.priceChange6h ?? null,
-        priceChange24h: dexMarket?.priceChange24h ?? null,
-        buys1h: dexMarket?.buys1h ?? null,
-        sells1h: dexMarket?.sells1h ?? null,
-      }
-    : null;
-
-  /* behavior: pump.fun ban is the only live flag we can attest today. */
-  const behavior =
-    gmgn.behavior ??
-    (pumpfun.isBanned === true
-      ? {
-          volumeSpikeFlatPrice: null,
-          manySmallBuysOneHugeSell: null,
-          mcapSpikeNoOrganicVolume: null,
-          deployerLinkedSelling: null,
-          abnormalEarlyVolume: null,
-        }
-      : null);
-
-  // DexScreener names coins that pump.fun/GMGN don't (radar rows used to show
-  // the pool name "SI / SOL" instead of the ticker).
-  const symbol = gmgn.symbol ?? pumpfun.symbol ?? dexMarket?.symbol ?? null;
-  const name = gmgn.name ?? pumpfun.name ?? dexMarket?.name ?? null;
-  return {
-    identity: {
-      address,
-      symbol,
-      name,
-      chain: 'sol',
-      ageMinutes: gmgn.ageMinutes ?? pumpfun.ageMinutes,
-      logoUri: null,
-    },
-    narratives: matchNarratives(name, symbol),
-    mint,
-    holders,
-    market,
-    behavior,
-    deployer,
-    socials: gmgn.socials ?? pumpfun.socials,
-    smartMoney: gmgn.smartMoney,
-    audit: audit.status === 'ok' ? { rugged: audit.rugged, flags: audit.externalFlags.slice(0, 8) } : null,
-    // Only attest launch-platform facts from a live pump.fun response — the
-    // mock path stays null so the fixture walkthrough arithmetic holds exactly.
-    // pump.fun's own data when we have it; otherwise, if DexScreener shows the
-    // coin trading ON a launchpad curve, still record that it's on the curve —
-    // so the curve rules (grade ceiling, dev-dump window) apply even when the
-    // pump.fun lookup failed, instead of the coin passing as an ordinary token.
-    launch:
-      pumpfun.status === 'ok'
-        ? {
-            platform: 'pumpfun',
-            bondingCurveComplete: pumpfun.bondingCurveComplete,
-            bannedOnPlatform: pumpfun.isBanned,
-            replyCount: pumpfun.replyCount,
-            curveProgressPct: pumpfun.curveProgressPct,
-            athRatio: pumpfun.athRatio,
-            kingOfTheHill: pumpfun.kingOfTheHill,
-          }
-        : dexMarket?.dexId && onLaunchCurve(null, dexMarket.dexId)
-          ? { platform: dexMarket.dexId === 'pumpfun' ? 'pumpfun' : null, bondingCurveComplete: false, bannedOnPlatform: null, replyCount: null }
-          : null,
-    sources,
-    fetchedAt: Date.now(),
-  };
-}
-
-/* ── Persistent creator memory (Dexter-style track record) ──────────────
- * Every successful deployer-history fetch is remembered in storage, so a
- * serial rugger (or a proven creator) is recognised INSTANTLY on their next
- * launch, even when the launchpad endpoint is down or the scan was lite.
- */
-
-const CREATORS_KEY = 'ck:creators';
-interface CreatorRecord {
-  launches: number;
-  dead: number;
-  graduated: number;
-  lastSeen: number;
-}
-
-async function applyCreatorMemory(
-  creator: string | null,
-  hist: Awaited<ReturnType<typeof pumpfunDeployerAdapter.fetchDeployerHistory>>,
-): Promise<typeof hist> {
-  if (!creator) return hist;
-  const data = await chrome.storage.local.get(CREATORS_KEY);
-  const memory: Record<string, CreatorRecord> = (data[CREATORS_KEY] as Record<string, CreatorRecord>) ?? {};
-
-  const d = hist.deployer;
-  if (hist.status === 'ok' && d && d.priorLaunches !== null) {
-    // Fresh data → update memory (bounded: keep the 500 most recently seen).
-    memory[creator] = {
-      launches: d.priorLaunches,
-      dead: d.priorDeadLaunches ?? 0,
-      graduated: d.graduatedLaunches ?? 0,
-      lastSeen: Date.now(),
-    };
-    const keys = Object.keys(memory);
-    if (keys.length > 500) {
-      keys
-        .sort((a, b) => memory[a].lastSeen - memory[b].lastSeen)
-        .slice(0, keys.length - 500)
-        .forEach((k) => delete memory[k]);
-    }
-    await chrome.storage.local.set({ [CREATORS_KEY]: memory });
-    return hist;
-  }
-
-  // Endpoint unavailable / lite scan → backfill from memory if we know them.
-  const known = memory[creator];
-  if (known) {
-    return {
-      status: 'partial',
-      deployer: {
-        priorRugs: null,
-        fundingSource: 'unknown',
-        priorLaunches: known.launches,
-        priorDeadLaunches: known.dead,
-        graduatedLaunches: known.graduated,
-      },
-    };
-  }
-  return hist;
 }
 
 /* ── Storage lock ────────────────────────────────────────────────────────
@@ -986,13 +695,15 @@ function ensureWatchAlarm(): void {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'ck-watch') {
-    void sweepWatchlist();
-    void recheckLedger(); // score past predictions on the same tick
-    void recheckLhLedger();
+    void keepAlive(async () => {
+      await sweepWatchlist();
+      await recheckLedger(); // score past predictions on the same tick
+      await recheckLhLedger();
+    });
   } else if (alarm.name === 'ck-radar') {
-    void runRadarSweep();
+    void keepAlive(runRadarSweep);
   } else if (alarm.name === 'ck-gems') {
-    void runGemTick();
+    void keepAlive(runGemTick);
     // Keep spotting seeds even when no panel is open: the feed sweep is what
     // feeds the spotter, so run one if nothing has polled it recently.
     // Constant: a sweep at least every minute so no launch slips past while
@@ -1053,42 +764,19 @@ async function recordPrediction(analysis: TokenAnalysis, grade: number | null, r
 async function recheckLedger(): Promise<void> {
   if (!OUTCOME_LEDGER.enabled || MOCK_MODE) return;
   const dueAt = Date.now() - OUTCOME_LEDGER.recheckAfterHours * 3_600_000;
-  const due = (await loadLedger()).filter((e) => !e.outcome && e.gradedAt <= dueAt).slice(0, 5);
+  const due = (await loadLedger()).filter((e) => !e.outcome && e.gradedAt <= dueAt).slice(0, 99);
   if (due.length === 0) return;
 
   // Network OUTSIDE the lock; results applied to a fresh read inside it.
   const results = new Map<string, Pick<LedgerEntry, 'checkedAt' | 'finalMcap' | 'outcome'>>();
+  const measured = await measureNow(due.map((e) => e.address));
   for (const entry of due) {
-    const r = await lookupDexscreenerToken(entry.address);
-    // A failed request is NOT evidence of a rug — skip and retry next tick.
-    if (r.status === 'error') continue;
-
-    let nowMcap: number | null;
-    let isDead: boolean;
-    if (r.market) {
-      nowMcap = r.market.marketCapUsd;
-      isDead = assessLiveState(marketFromDex(r.market)).state === 'DEAD';
-    } else {
-      // Not on any DEX. For a coin graded on the bonding curve that's normal —
-      // it may still be trading there, so ask pump.fun before calling it dead.
-      const pump = await fetchPumpfunData(entry.address);
-      if (pump.marketCapEur !== null) {
-        nowMcap = pump.marketCapEur;
-        isDead = false;
-      } else {
-        // Listed nowhere. pump.fun keeps records of dead coins, so this is
-        // usually a vanished token — but it can also be pump.fun being down.
-        // Only conclude "dead" once it has stayed that way well past the
-        // normal re-check window; until then, retry.
-        if (entry.gradedAt > Date.now() - OUTCOME_LEDGER.recheckAfterHours * 3 * 3_600_000) continue;
-        isDead = true;
-        nowMcap = null;
-      }
-    }
+    const m = measured.get(entry.address);
+    if (!m) continue; // a failed request is NOT evidence of a rug — retry next tick
     results.set(entry.address, {
       checkedAt: Date.now(),
-      finalMcap: nowMcap,
-      outcome: classifyOutcome(entry.baselineMcap, nowMcap, isDead),
+      finalMcap: m.mcap,
+      outcome: classifyOutcome(entry.baselineMcap, m.mcap, m.dead),
     });
   }
   if (results.size === 0) return;
@@ -1103,21 +791,35 @@ async function recheckLedger(): Promise<void> {
   });
 }
 
-/** DexScreener market → the MarketInfo shape the pure assessors take. */
-function marketFromDex(dex: DexTokenMarket): MarketInfo {
-  return {
-    priceEur: dex.priceUsd,
-    marketCapEur: dex.marketCapUsd,
-    liquidityEur: dex.liquidityUsd,
-    volume24hEur: dex.volume24hUsd,
-    lpStatus: 'unknown',
-    sellSimulation: null,
-    priceChange1h: dex.priceChange1h,
-    priceChange6h: dex.priceChange6h,
-    priceChange24h: dex.priceChange24h,
-    buys1h: dex.buys1h,
-    sells1h: dex.sells1h,
-  };
+interface Measurement {
+  mcap: number | null;
+  liquidity: number | null;
+  holders: number | null;
+  dead: boolean;
+}
+
+/** Fresh market cap / alive-or-dead for many coins in one batched request.
+ *  Coins missing from the result could not be measured (request failed). */
+async function measureNow(mints: string[]): Promise<Map<string, Measurement>> {
+  const out = new Map<string, Measurement>();
+  const startedAt = Date.now();
+  await primeJupTokens(mints, true);
+  for (const mint of mints) {
+    const j = peekJupToken(mint);
+    if (j === undefined) continue;
+    if (j === null) {
+      out.set(mint, { mcap: null, liquidity: null, holders: null, dead: true }); // answered: no longer exists
+      continue;
+    }
+    if (j.at < startedAt) continue; // stale copy — the refresh failed
+    out.set(mint, {
+      mcap: j.marketCapUsd,
+      liquidity: j.liquidityUsd,
+      holders: j.holderCount,
+      dead: assessLiveState(liteEntry(j).analysis.market).state === 'DEAD',
+    });
+  }
+  return out;
 }
 
 /* ── 🏔 Long-hold radar ───────────────────────────────────────────────────
@@ -1130,7 +832,6 @@ function marketFromDex(dex: DexTokenMarket): MarketInfo {
  */
 
 const RADAR_KEY = 'ck:radar';
-const LH_HIST_KEY = 'ck:lh-hist';
 const LH_LEDGER_KEY = 'ck:lh-ledger';
 
 interface RadarStore {
@@ -1214,70 +915,85 @@ function rememberLaunch(seen: Map<string, Seen>, mint: string, createdMs: number
   seen.set(mint, { t: createdMs, s: symbol, q: 0 });
 }
 
+/** Traction lists, two per tick in rotation, so each is re-read every ~4 min. */
+const RADAR_LISTS = [
+  'toptrending/1h',
+  'toporganicscore/6h',
+  'toptrending/6h',
+  'toporganicscore/24h',
+  'toptrending/24h',
+  'toporganicscore/1h',
+  'toptraded/6h',
+  'toptraded/24h',
+];
+
 /**
  * One radar tick — runs EVERY MINUTE (alarm), panel open or not:
- *  1. capture newly created pools (graduations/listings) into the watch list;
- *  2. every 3rd tick, pull discovery lists (short-window trending + boosts);
- *  3. quick-screen a rotating batch of watched coins (30 per request) — dead
+ *  1. discover: traction lists, coins that outgrew the launch nursery, and
+ *     (every 5th tick) DexScreener profiles/boosts;
+ *  2. quick-screen a rotating batch of watched coins (99 per request) — dead
  *     ones are pruned, passing ones become rows, rows that stop passing drop;
- *  4. deep-check the best few not checked recently;
- *  5. rank: deep-passed first (best score), then quick-screened by rank.
+ *  3. deep-check the best few not checked recently;
+ *  4. rank: deep-passed first (best score), then quick-screened by rank.
  */
 async function doRadarSweep(): Promise<void> {
   if (!LONG_HOLD.enabled || MOCK_MODE) return;
   const tick = radarTicks++;
   const now = Date.now();
   const seen = await loadSeen();
+  const maxAgeMs = LONG_HOLD.radarMaxAgeDays * 86_400_000;
 
-  // 1. New pools, every tick — real liquidity only (junk pools are ~$0–5k).
-  for (const p of await fetchNewPools(2)) {
-    if ((p.liquidityUsd ?? 0) >= 15_000) rememberLaunch(seen, p.mint, p.createdMs, p.name);
-  }
-  // 2. Discovery, every 3rd tick.
-  const hints = new Map<string, RadarPool>();
-  if (tick % 3 === 0) {
-    for (const p of await fetchRadarPools()) {
-      hints.set(p.mint, p);
-      rememberLaunch(seen, p.mint, p.createdMs, p.name);
+  // 1. Discover.
+  // Minute-of-day, not a counter: the worker restarts often, and a counter
+  // that resets to 0 would read the same two lists over and over.
+  const slot = Math.floor(now / 60_000) * 2;
+  for (const i of [slot, slot + 1]) {
+    for (const j of await fetchJupList(RADAR_LISTS[i % RADAR_LISTS.length])) {
+      if (j.createdMs !== null && now - j.createdMs <= maxAgeMs && (j.marketCapUsd ?? 0) <= LONG_HOLD.radarMaxMcapUsd * 1.5) {
+        rememberLaunch(seen, j.mint, j.createdMs, j.symbol);
+      }
     }
+  }
+  for (const c of (await loadNursery()).values()) {
+    if ((now - c.t) / 86_400_000 >= LONG_HOLD.radarMinAgeDays * 0.8) rememberLaunch(seen, c.mint, c.t, c.j.symbol);
+  }
+  if (tick % 5 === 0) {
     for (const m of [...(await fetchDexscreenerBoostedSolana()), ...(await fetchDexscreenerNewSolana(60))]) {
       rememberLaunch(seen, m, null, null);
     }
   }
 
-  // 3. Quick screen. Current rows every tick (so a dump shows within a
+  // 2. Quick screen. Current rows every tick (so a dump shows within a
   //    minute), plus the watched coins screened longest ago.
   const store = await loadRadar();
-  const inWindow = (t: number | null) => t === null || (now - t) / 86_400_000 <= LONG_HOLD.radarMaxAgeDays + 1;
   const rotation = [...seen.entries()]
-    .filter(([, v]) => inWindow(v.t) && (v.t === null || now - v.t >= (LONG_HOLD.radarMinAgeDays - 0.1) * 86_400_000))
+    .filter(([, v]) => v.t === null || (now - v.t <= maxAgeMs && now - v.t >= LONG_HOLD.radarMinAgeDays * 86_400_000))
     .sort((a, b) => a[1].q - b[1].q)
-    .slice(0, 300)
+    .slice(0, LONG_HOLD.radarScreenPerTick)
     .map(([m]) => m);
   const batch = [...new Set([...store.rows.map((r) => r.address), ...rotation])];
-  await primeDexscreenerTokens(batch);
+  await primeJupTokens(batch);
 
-  const quick = new Map<string, { rank: number; headline: string; ageDays: number; m: DexTokenMarket }>();
+  const quick = new Map<string, { rank: number; headline: string; ageDays: number; j: JupToken }>();
   for (const mint of batch) {
-    const m = peekDexscreenerToken(mint);
-    if (m === undefined) continue; // request failed — not evidence of anything
+    const j = peekJupToken(mint);
+    if (j === undefined) continue; // request failed — not evidence of anything
     const entry = seen.get(mint);
     if (entry) entry.q = now;
-    if (m === null) {
-      // Not listed anywhere: dead if it's been around a while.
-      if (entry && entry.t !== null && now - entry.t > 2 * 86_400_000) seen.delete(mint);
+    if (j === null) {
+      seen.delete(mint); // Jupiter answered: no such token
       continue;
     }
-    const created = m.pairCreatedMs ?? entry?.t ?? null;
+    const created = j.createdMs ?? entry?.t ?? null;
     const ageDays = created !== null ? (now - created) / 86_400_000 : null;
-    if (entry && entry.t === null && created !== null) entry.t = created;
-    const qs = quickScreen(m, ageDays);
-    if (qs.dead || (ageDays !== null && ageDays > LONG_HOLD.radarMaxAgeDays)) seen.delete(mint);
-    if (qs.pass && ageDays !== null) quick.set(mint, { rank: qs.rank, headline: qs.headline, ageDays, m });
+    if (entry && entry.t === null) entry.t = created;
+    const qs = quickScreen(j, ageDays);
+    if (qs.dead || ageDays === null || ageDays > LONG_HOLD.radarMaxAgeDays) seen.delete(mint);
+    if (qs.pass && ageDays !== null) quick.set(mint, { rank: qs.rank, headline: qs.headline, ageDays, j });
   }
   await saveSeen();
 
-  // 4. Deep checks: best-ranked first, skipping ones checked recently.
+  // 3. Deep checks: best-ranked first, skipping ones checked recently.
   const prevRows = new Map(store.rows.map((r) => [r.address, r]));
   const deepDue = [...quick.entries()]
     .filter(([mint]) => {
@@ -1290,25 +1006,14 @@ async function doRadarSweep(): Promise<void> {
   const deep = new Map<string, RadarRow>();
   const autoTrack: Array<{ mint: string; out: NonNullable<LhOut> }> = [];
   for (const [mint, q] of deepDue) {
-    const hint: RadarPool = hints.get(mint) ?? {
-      mint,
-      pool: q.m.pairAddress ?? '',
-      name: q.m.symbol,
-      createdMs: now - q.ageDays * 86_400_000,
-      liquidityUsd: q.m.liquidityUsd,
-      marketCapUsd: q.m.marketCapUsd,
-      volume24hUsd: q.m.volume24hUsd,
-      buyers24h: null,
-      sellers24h: null,
-    };
-    const out = await assessLongHoldFor(mint, hint.pool ? hint : undefined);
+    const out = await assessLongHoldFor(mint);
     if (!out) continue;
     const row = deepRowOf(mint, out, q.rank, q.ageDays);
     deep.set(mint, row);
     if (row.verdict === 'CANDIDATE' || row.verdict === 'STRONG') autoTrack.push({ mint, out });
   }
 
-  // 5. Merge and rank.
+  // 4. Merge and rank.
   const toNotify: RadarRow[] = [];
   await withLock(RADAR_KEY, async () => {
     const cur = await loadRadar();
@@ -1320,9 +1025,9 @@ async function doRadarSweep(): Promise<void> {
       if (d) rows.push(d);
       else if (prev && prev.kind === 'deep') {
         // Keep the deep verdict, refresh the live numbers.
-        rows.push({ ...prev, rank: q.rank, ageDays: q.ageDays, marketCapUsd: q.m.marketCapUsd, liquidityUsd: q.m.liquidityUsd, checkedAt: now });
+        rows.push({ ...prev, rank: q.rank, ageDays: q.ageDays, marketCapUsd: q.j.marketCapUsd, liquidityUsd: q.j.liquidityUsd, checkedAt: now });
       } else {
-        rows.push(quickRowOf(mint, q.m, q.rank, q.headline, q.ageDays));
+        rows.push(quickRowOf(mint, q.j, q.rank, q.headline, q.ageDays));
       }
     }
     // Rows not screened this tick (rotation) are kept if seen in the last 20 min.
@@ -1374,7 +1079,7 @@ function radarOrder(a: RadarRow, b: RadarRow): number {
   return tierOf(a) - tierOf(b) || (b.score ?? b.rank) - (a.score ?? a.rank);
 }
 
-function quickRowOf(mint: string, m: DexTokenMarket, rank: number, headline: string, ageDays: number): RadarRow {
+function quickRowOf(mint: string, m: JupToken, rank: number, headline: string, ageDays: number): RadarRow {
   return {
     address: mint,
     symbol: m.symbol,
@@ -1447,74 +1152,35 @@ const lhOutCache = new Map<string, { out: NonNullable<LhOut>; at: number }>();
 /** De-duplicated: overlapping requests for one coin (card re-render, radar,
  *  tracker, popup) share a single assessment — GeckoTerminal allows ~30/min.
  *  `fresh` = the tracker's re-check: bypass every cache so a dump is seen now. */
-function assessLongHoldFor(address: string, hint?: RadarPool, fresh = false): Promise<LhOut> {
+function assessLongHoldFor(address: string, fresh = false): Promise<LhOut> {
   const pending = lhInFlight.get(address);
   if (pending) return pending;
-  const job = doAssessLongHold(address, hint, fresh).finally(() => lhInFlight.delete(address));
+  const job = doAssessLongHold(address, fresh).finally(() => lhInFlight.delete(address));
   lhInFlight.set(address, job);
   return job;
 }
 
-const infoCache = new Map<string, { v: GeckoTokenInfo | null; at: number }>();
-async function cachedTokenInfo(mint: string, maxAgeMs = LH_CACHE_MS): Promise<GeckoTokenInfo | null> {
-  const hit = infoCache.get(mint);
-  if (hit && Date.now() - hit.at < maxAgeMs) return hit.v;
-  const v = await fetchTokenInfo(mint);
-  if (v !== null) {
-    if (infoCache.size > 300) infoCache.clear();
-    infoCache.set(mint, { v, at: Date.now() });
-  }
-  return v;
-}
-
-async function doAssessLongHold(address: string, hint?: RadarPool, fresh = false): Promise<LhOut> {
+async function doAssessLongHold(address: string, fresh = false): Promise<LhOut> {
   const hit = lhOutCache.get(address);
-  if (hit && Date.now() - hit.at < LH_CACHE_MS && !hint && !fresh) return hit.out;
+  if (hit && Date.now() - hit.at < LH_CACHE_MS && !fresh) return hit.out;
 
   const res = await analyzeToken(address, fresh); // full scan (5-min cache unless fresh)
   if (!res.ok) return null;
   const { analysis, risk } = res;
 
   const dex = await fetchDexscreenerToken(address); // just refreshed by the forced scan above when `fresh`
-  const pool = hint?.pool ?? dex?.pairAddress ?? null;
-  const [candles, poolStats, info] = await Promise.all([
-    pool ? cachedCandles(pool) : Promise.resolve(null),
-    // Unique buyers/sellers: from the discovery hint if it has them, else the pool.
-    hint && hint.buyers24h !== null ? Promise.resolve(hint) : pool ? fetchPool(pool) : Promise.resolve(null),
-    // Holder counts drive "+N holders/hour" for tracked seeds — refresh faster then.
-    cachedTokenInfo(address, fresh ? 15 * 60_000 : LH_CACHE_MS),
-  ]);
+  const pool = dex?.pairAddress ?? null;
+  const onCurve = analysis.launch?.bondingCurveComplete === false;
+  // Price history exists only once there's a pool, and only says something
+  // about coins old enough to have daily candles.
+  const oldEnough = (analysis.identity.ageMinutes ?? 0) >= LONG_HOLD.minAgeDays * 1440;
+  const candles = pool && !onCurve && oldEnough ? await cachedCandles(pool) : null;
 
-  const holderCount = analysis.holders?.holderCount ?? info?.holderCount ?? null;
-  const holderHistory = await recordHolderSnapshot(address, holderCount);
-
-  // Age: the OLDEST credible evidence of trading wins.
-  const ages = [
-    analysis.identity.ageMinutes !== null ? analysis.identity.ageMinutes / 1440 : null,
-    dex?.pairCreatedMs ? (Date.now() - dex.pairCreatedMs) / 86_400_000 : null,
-    hint?.createdMs ? (Date.now() - hint.createdMs) / 86_400_000 : null,
-    candles && candles.length ? (Date.now() / 1000 - candles[0].t) / 86_400 : null,
-  ].filter((v): v is number => v !== null && Number.isFinite(v) && v >= 0);
-  const ageDays = ages.length ? Math.max(...ages) : null;
-
-  const so = analysis.socials;
-  const socials = {
-    twitter: Boolean(so?.twitter || info?.twitter),
-    telegram: Boolean(so?.telegram || info?.telegram),
-    website: Boolean(so?.website || info?.website),
-  };
-  const buyers24h = poolStats?.buyers24h ?? null;
-  const sellers24h = poolStats?.sellers24h ?? null;
-  const result = assessLongHold(analysis, risk, { ageDays, candles, buyers24h, sellers24h, holderCount, holderHistory, socials });
+  const ageDays = analysis.identity.ageMinutes !== null ? analysis.identity.ageMinutes / 1440 : null;
+  const holderCount = analysis.holders?.holderCount ?? null;
+  const result = assessLongHold(analysis, risk, { ageDays, candles });
   const tracked = (await loadGems()).gems.find((g) => g.address === address);
-  const early = assessEarlyGem(analysis, risk, {
-    ageHours: ageDays !== null ? ageDays * 24 : null,
-    buyers24h,
-    sellers24h,
-    holderCount,
-    history: tracked?.snapshots ?? [],
-    socials,
-  });
+  const early = assessEarlyGem(analysis, risk, { history: tracked?.snapshots ?? [] });
 
   const symbol = analysis.identity.symbol;
   const mcap = analysis.market?.marketCapEur ?? null;
@@ -1534,36 +1200,6 @@ async function cachedCandles(pool: string): Promise<Candle[] | null> {
     candleCache.set(pool, { k, at: Date.now() });
   }
   return k;
-}
-
-/**
- * Holder GROWTH can't be read from any single API call — so we build our own
- * history: one snapshot per coin per ~6h, last 30 kept. Returns the history.
- */
-async function recordHolderSnapshot(
-  mint: string,
-  holderCount: number | null,
-): Promise<Array<{ at: number; holderCount: number }>> {
-  return withLock(LH_HIST_KEY, async () => {
-    const d = await chrome.storage.local.get(LH_HIST_KEY);
-    const all = (d[LH_HIST_KEY] ?? {}) as Record<string, Array<{ at: number; holderCount: number }>>;
-    const h = all[mint] ?? [];
-    const last = h[h.length - 1];
-    if (holderCount !== null && holderCount > 0 && (!last || Date.now() - last.at > 6 * 3_600_000)) {
-      h.push({ at: Date.now(), holderCount });
-      all[mint] = h.slice(-30);
-      // Bound total storage: keep the 400 most recently updated coins.
-      const keys = Object.keys(all);
-      if (keys.length > 400) {
-        keys
-          .sort((a, b) => (all[a].at(-1)?.at ?? 0) - (all[b].at(-1)?.at ?? 0))
-          .slice(0, keys.length - 400)
-          .forEach((k) => delete all[k]);
-      }
-      await chrome.storage.local.set({ [LH_HIST_KEY]: all });
-    }
-    return all[mint] ?? h;
-  });
 }
 
 /* Long-hold report card: record verdicts, check them at 7d and 30d. */
@@ -1595,13 +1231,13 @@ async function recheckLhLedger(): Promise<void> {
   }
   if (due.length === 0) return;
 
+  const batch = due.slice(0, 99);
+  const measured = await measureNow(batch.map((d) => d.e.address));
   const results: Array<{ address: string; day: number; outcome: Outcome; mcap: number | null }> = [];
-  for (const { e, day } of due.slice(0, 5)) {
-    const r = await lookupDexscreenerToken(e.address);
-    if (r.status === 'error') continue; // a failed request is not evidence
-    const isDead = r.market === null || assessLiveState(marketFromDex(r.market)).state === 'DEAD';
-    const mcap = r.market?.marketCapUsd ?? null;
-    results.push({ address: e.address, day, outcome: classifyOutcome(e.baselineMcap, mcap, isDead), mcap });
+  for (const { e, day } of batch) {
+    const m = measured.get(e.address);
+    if (!m) continue; // a failed request is not evidence
+    results.push({ address: e.address, day, outcome: classifyOutcome(e.baselineMcap, m.mcap, m.dead), mcap: m.mcap });
   }
   if (results.length === 0) return;
 
@@ -1661,21 +1297,8 @@ async function getGems(): Promise<GemsResponse> {
 }
 
 /** Launch score from whatever the scan has (lite or full). Unknowns score 0. */
-function earlyForFeed(entry: CacheEntry): FeedRow['early'] {
-  const a = entry.analysis;
-  const e = assessEarlyGem(a, entry.risk, {
-    ageHours: a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null,
-    buyers24h: null,
-    sellers24h: null,
-    holderCount: a.holders?.holderCount ?? null,
-    history: [],
-    socials: { twitter: Boolean(a.socials?.twitter), telegram: Boolean(a.socials?.telegram), website: Boolean(a.socials?.website) },
-  });
-  return {
-    score: e.score,
-    verdict: e.verdict,
-    headline: e.disqualifiers[0] ?? e.strengths[0] ?? e.concerns[0] ?? null,
-  };
+function earlyFor(entry: CacheEntry): EarlyGemResult {
+  return assessEarlyGem(entry.analysis, entry.risk, { history: [] });
 }
 
 /* Spotting ─────────────────────────────────────────────────────────────── */
@@ -1697,18 +1320,7 @@ function queueSeedCandidates(entries: Array<{ mint: string; entry: CacheEntry }>
       const mc = entry.analysis.market?.marketCapEur ?? null;
       return mc !== null && mc > 0 && mc <= EARLY_GEM.maxSpotMcapUsd;
     })
-    .map(({ mint, entry }) => {
-      const a = entry.analysis;
-      const prelim = assessEarlyGem(a, entry.risk, {
-        ageHours: a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null,
-        buyers24h: null,
-        sellers24h: null,
-        holderCount: null,
-        history: [],
-        socials: { twitter: Boolean(a.socials?.twitter), telegram: Boolean(a.socials?.telegram), website: Boolean(a.socials?.website) },
-      });
-      return { mint, prelim };
-    })
+    .map(({ mint, entry }) => ({ mint, prelim: earlyFor(entry) }))
     .filter((x) => x.prelim.verdict !== 'REJECT' && (x.prelim.score ?? 0) >= EARLY_GEM.prelimMinScore)
     .sort((a, b) => (b.prelim.score ?? 0) - (a.prelim.score ?? 0))
     .slice(0, EARLY_GEM.fullChecksPerSweep);
@@ -1836,18 +1448,20 @@ async function doGemTick(): Promise<void> {
     .slice(0, EARLY_GEM.checksPerTick);
 
   // Network OUTSIDE the lock; results merged into a fresh read inside it.
+  const droppedNow = await measureNow(due.filter((g) => g.status === 'DROPPED').map((g) => g.address));
   const updates = new Map<string, (g: TrackedGem) => void>();
   const notes: Array<{ id: string; title: string; message: string }> = [];
   for (const g of due) {
     if (g.status === 'DROPPED') {
-      const snap = await priceOnlySnapshot(g.address);
+      const m = droppedNow.get(g.address);
+      const snap: GemSnapshot | null = m ? { at: Date.now(), mcap: m.mcap, holders: m.holders, liquidity: m.liquidity, score: null, dead: m.dead } : null;
       updates.set(g.address, (cur) => {
         if (snap) pushSnap(cur, snap);
         cur.nextCheckAt = Date.now() + EARLY_GEM.recheckMinutes.DROPPED * 60_000;
       });
       continue;
     }
-    const out = await assessLongHoldFor(g.address, undefined, /*fresh*/ true);
+    const out = await assessLongHoldFor(g.address, /*fresh*/ true);
     if (!out) {
       updates.set(g.address, (cur) => {
         cur.nextCheckAt = Date.now() + 15 * 60_000; // transient failure: retry soon, never alert
@@ -1944,25 +1558,6 @@ function snapOf(out: NonNullable<LhOut>): GemSnapshot {
     score: out.early.stage === 'ROOTED' ? out.result.score : out.early.score,
     dead: assessLiveState(out.analysis.market).state === 'DEAD',
   };
-}
-
-/** Dropped coins: price only (DexScreener, then pump.fun), cheap. */
-async function priceOnlySnapshot(mint: string): Promise<GemSnapshot | null> {
-  const r = await lookupDexscreenerToken(mint);
-  if (r.status === 'error') return null;
-  if (r.market) {
-    return {
-      at: Date.now(),
-      mcap: r.market.marketCapUsd,
-      holders: null,
-      liquidity: r.market.liquidityUsd,
-      score: null,
-      dead: assessLiveState(marketFromDex(r.market)).state === 'DEAD',
-    };
-  }
-  const pump = await fetchPumpfunData(mint);
-  if (pump.marketCapEur === null) return null; // unknown ≠ dead; try again later
-  return { at: Date.now(), mcap: pump.marketCapEur, holders: null, liquidity: null, score: null, dead: false };
 }
 
 function pushSnap(g: TrackedGem, s: GemSnapshot): void {

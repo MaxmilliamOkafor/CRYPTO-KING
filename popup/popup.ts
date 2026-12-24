@@ -124,8 +124,8 @@ function initSettings(): void {
       input.value = '';
       paint(res);
       msg.textContent = res.hasHelius
-        ? '⚡ Turbo ON — scanning 3× more coins, faster. Re-scan of everything started.'
-        : 'Key cleared — back to the free public RPC.';
+        ? '⚡ Helius ON — holders and authorities now also read straight from the blockchain.'
+        : 'Key cleared — on-chain checks come from RugCheck.';
       msg.className = 'settings-msg ok';
     });
   });

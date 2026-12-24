@@ -145,21 +145,42 @@ export interface SocialInfo {
 
 /** Launch-platform facts (pump.fun today; other launchpads pluggable). */
 export interface LaunchInfo {
-  platform: 'pumpfun' | null;
+  /** Launchpad name as reported ("pump.fun", "raydium-launchlab", …). */
+  platform: string | null;
+  /** pump.fun "Mayhem mode" is running: the platform's own bot holds half the
+   *  supply and moves the price, so market cap is not real demand. */
+  mayhem?: boolean;
   /** false = still on the bonding curve — ultra-early, pre-AMM. */
   bondingCurveComplete: boolean | null;
   /** true = banned/flagged on its own launch platform. */
   bannedOnPlatform: boolean | null;
-  /** Platform comment count — crude community-traction signal. */
-  replyCount: number | null;
+  /** Platform comment count. No open source provides it any more. */
+  replyCount?: number | null;
   /** Bonding-curve progress 0–100 (SOL in the curve ÷ the 85 SOL graduation
    *  target). 100 once graduated. Optional: fixtures predate it. */
   curveProgressPct?: number | null;
   /** Current market cap ÷ its all-time high (0–1). Low = the pump-and-dump
    *  already happened. Ratio only, so pump.fun's SOL units cancel out. */
   athRatio?: number | null;
-  /** Reached pump.fun's "king of the hill" (top of the board) at some point. */
-  kingOfTheHill?: boolean | null;
+}
+
+/** Real participation vs bots. All null when unknown. */
+export interface TokenActivity {
+  /** % change in holder count over the window. */
+  holderChange1h: number | null;
+  holderChange24h: number | null;
+  /** Wallets Jupiter classifies as real people (not bots) that bought. */
+  organicBuyers1h: number | null;
+  organicBuyers24h: number | null;
+  /** Different wallets that traded. */
+  traders1h: number | null;
+  traders24h: number | null;
+  /** Buyers minus sellers. */
+  netBuyers1h: number | null;
+  /** Share of 24h volume from real people, 0–1. */
+  organicShare24h: number | null;
+  /** Jupiter's organic score, 0–100. */
+  organicScore: number | null;
 }
 
 export interface SmartMoneyInfo {
@@ -177,6 +198,10 @@ export type SourceStatus = 'ok' | 'partial' | 'unavailable' | 'mock' | 'disabled
 export interface TokenAnalysis {
   /** Independent auditor's verdict (RugCheck), when a full scan fetched it. */
   audit?: { rugged: boolean | null; flags: string[] } | null;
+  /** Who is actually trading it (Jupiter). Optional: fixtures predate it. */
+  activity?: TokenActivity | null;
+  /** Jupiter's own "suspicious token" flag. */
+  suspicious?: boolean;
   identity: TokenIdentity;
   mint: MintInfo | null;
   holders: HolderInfo | null;
@@ -191,7 +216,7 @@ export interface TokenAnalysis {
   sources: {
     gmgn: SourceStatus;
     solana: SourceStatus;
-    pumpfun: SourceStatus;
+    launches: SourceStatus;
     rugcheck: SourceStatus;
     deployer: SourceStatus;
   };
@@ -490,6 +515,8 @@ export type BgRequest =
       type: 'ANALYZE_TOKEN';
       address: string;
       force?: boolean;
+      /** Light scan for page badges and lists (batched, no per-coin requests). */
+      lite?: boolean;
       /**
        * Optional raw GMGN endpoint payloads fetched SAME-ORIGIN by the content
        * script (so gmgn.ai's session/anti-bot cookies apply). When present the
@@ -555,6 +582,8 @@ export interface FeedRow {
   liveState: LiveState;
   /** true = graduated off its bonding curve; null = unknown/not a launchpad coin. */
   graduated: boolean | null;
+  holderCount: number | null;
+  curveProgressPct: number | null;
   /** Informational narrative tags (never scored). */
   narratives: string[];
   /** The coin's linked X/Twitter (handle or URL), auto-detected — null if none. */
@@ -571,7 +600,7 @@ export interface FeedRow {
 }
 
 export type LiveFeedResponse =
-  | { ok: true; feed: FeedRow[]; source: SourceStatus; scannedThisPoll: number }
+  | { ok: true; feed: FeedRow[]; source: SourceStatus; watching: number; launchesSeen: number }
   | { ok: false; error: string };
 
 export type WatchlistResponse = { ok: true; watchlist: WatchedCoin[] } | { ok: false; error: string };

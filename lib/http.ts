@@ -36,39 +36,69 @@ function hostOf(url: string): string {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Hosts that are refusing us right now. After a 429, or three failures in a
+ * row, calls return null immediately until the cooldown ends — queueing more
+ * requests behind a refusing host only stalls the scan and prolongs the block.
+ * JSON-RPC (POST) is exempt: the public RPC refuses single METHODS, which
+ * rpcCall() handles on its own.
+ */
+const cooldown = new Map<string, { until: number; fails: number }>();
+const COOLDOWN_429_MS = 15_000;
+const COOLDOWN_FAILS_MS = 45_000;
+
+/**
  * Rate-limited JSON fetch. Returns the parsed body, or null on ANY failure
  * (network, timeout, non-2xx, invalid JSON). Callers treat null as
  * "data unavailable".
+ *
+ * `missOk`: a 404 here means "no such coin", not an outage. Only pass it for
+ * lookups where that is true. It used to be assumed everywhere, which is how
+ * pump.fun could REMOVE its API and still show a green health dot.
  */
-export async function fetchJson(url: string, init?: RequestInit): Promise<unknown | null> {
+export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?: boolean } = {}): Promise<unknown | null> {
   const host = hostOf(url);
+  const isRpc = init?.method === 'POST';
   let st = hostState.get(host);
   if (!st) {
     st = { nextAt: 0, chain: Promise.resolve() };
     hostState.set(host, st);
   }
+  const state = st;
 
-  const run = st.chain.then(async () => {
-    const wait = st.nextAt - Date.now();
+  const run = state.chain.then(async () => {
+    if (!isRpc && Date.now() < (cooldown.get(host)?.until ?? 0)) return null;
+    const wait = state.nextAt - Date.now();
     if (wait > 0) await sleep(wait);
-    st.nextAt = Date.now() + rateLimitFor(host);
+    state.nextAt = Date.now() + rateLimitFor(host);
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const failed = (status: number) => {
+      record(host, false, status);
+      if (isRpc) return;
+      const c = cooldown.get(host) ?? { until: 0, fails: 0 };
+      c.fails++;
+      if (status === 429) c.until = Date.now() + COOLDOWN_429_MS;
+      else if (c.fails >= 3) c.until = Date.now() + COOLDOWN_FAILS_MS;
+      cooldown.set(host, c);
+    };
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
       if (!res.ok) {
-        // 404 is a real answer for lookups ("not a pump.fun coin"), not an outage.
-        record(host, res.status === 404, res.status);
-        if (res.status !== 404) console.warn(`[CRYPTO-KING] ${host} responded ${res.status} for ${url}`);
+        if (res.status === 404 && opts.missOk) record(host, true, 404);
+        else {
+          failed(res.status);
+          console.warn(`[CRYPTO-KING] ${host} responded ${res.status} for ${url.slice(0, 200)}`);
+        }
         return null;
       }
       const body = (await res.json()) as unknown;
       record(host, true, res.status);
+      cooldown.delete(host);
       return body;
     } catch (err) {
-      record(host, false, 0);
-      console.warn(`[CRYPTO-KING] fetch failed for ${url}:`, err);
+      failed(0);
+      console.warn(`[CRYPTO-KING] fetch failed for ${url.slice(0, 200)}:`, err);
       return null;
     } finally {
       clearTimeout(timer);
@@ -76,7 +106,7 @@ export async function fetchJson(url: string, init?: RequestInit): Promise<unknow
   });
 
   // Keep the chain alive even if this request failed.
-  st.chain = run.catch(() => undefined);
+  state.chain = run.catch(() => undefined);
   return run;
 }
 

@@ -19,7 +19,7 @@ import { fixtureForAddress } from '../mock/fixtures.ts';
 import { computeConcentration, effectiveTransferFeeBps, uiAmountOf, type TopAccount } from './holderMath.ts';
 import { asNumber, rpcCall } from './http.ts';
 import { activeSupportsDas, rpcUrlPool } from './settings.ts';
-import type { HolderInfo, MintInfo } from './types.ts';
+import type { HolderInfo, MintInfo, SourceStatus } from './types.ts';
 
 const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 
@@ -28,46 +28,34 @@ export interface SolanaData {
   holders: HolderInfo | null;
   /** Token decimals from the mint account (sizes the Jupiter sell quote). */
   decimals: number | null;
-  status: 'ok' | 'partial' | 'unavailable' | 'mock';
+  status: SourceStatus;
 }
 
 /**
- * `lite` = 3 RPC calls instead of 4+: mint account (mint/freeze authority — the
- * top rug check) plus supply + largest accounts for holder concentration. The
- * owner-resolution call is skipped; instead `excludeTokenAccounts` (the
- * launchpad's bonding-curve accounts, known from pump.fun) are excluded by
- * address. Used by the Live feed's bulk scans; opening a coin runs the full
- * scan, which upgrades the cached result.
+ * Full on-chain read for one coin: mint account (authorities, Token-2022
+ * traps) plus holder concentration when the RPC will serve it. The feed never
+ * calls this per coin — it uses primeMintInfos() + peekMintInfo().
  */
-export async function fetchSolanaData(
-  address: string,
-  lite = false,
-  excludeTokenAccounts: string[] = [],
-  creatorAddress: string | null = null,
-  /** pump.fun bonding-curve state: false = still on the curve (only then can a
-   *  lite scan trust its concentration numbers — see fetchHolderInfoLite). */
-  curveComplete: boolean | null = null,
-  /** Skip the mint cache (forced re-checks). */
-  fresh = false,
-): Promise<SolanaData> {
+export async function fetchSolanaData(address: string, creatorAddress: string | null = null, fresh = false): Promise<SolanaData> {
   if (MOCK_MODE) {
     const f = fixtureForAddress(address);
     return { mint: f.mint, holders: f.holders, decimals: null, status: 'mock' };
   }
-
-  // The mint account comes first: it carries the supply, so the holder math
-  // needs no separate getTokenSupply call (one fewer rate-limited request per
-  // coin), and in feed sweeps it's already cached by primeMintInfos().
+  if (rpcUrlPool().length === 0) return { mint: null, holders: null, decimals: null, status: 'disabled' };
+  // The mint account comes first: it carries the supply the holder math needs.
   const mi = await fetchMintInfo(address, fresh);
-  if (lite) {
-    const holders = await fetchHolderInfoLite(address, excludeTokenAccounts, curveComplete, mi?.supply ?? null);
-    return { mint: mi?.mint ?? null, holders, decimals: mi?.decimals ?? null, status: mi ? 'partial' : 'unavailable' };
-  }
-
   const holders = await fetchHolderInfo(address, creatorAddress, mi?.supply ?? null);
   const mint = mi?.mint ?? null;
   const status = mint && holders ? 'ok' : mint || holders ? 'partial' : 'unavailable';
   return { mint, holders, decimals: mi?.decimals ?? null, status };
+}
+
+/** Mint facts already loaded by primeMintInfos(). Never touches the network. */
+export function peekMintInfo(address: string): SolanaData {
+  const v = mintCache.get(address)?.v;
+  return v
+    ? { mint: { ...v.mint, metadataMutable: null }, holders: null, decimals: v.decimals, status: 'partial' }
+    : { mint: null, holders: null, decimals: null, status: 'unavailable' };
 }
 
 /* ── Mint account: authorities + Token-2022 extensions ─────────────────── */
@@ -86,7 +74,7 @@ const MINT_TTL_MS = 60_000;
  * taking ~45s and ~15s.
  */
 export async function primeMintInfos(mints: string[]): Promise<void> {
-  if (MOCK_MODE) return;
+  if (MOCK_MODE || rpcUrlPool().length === 0) return;
   const now = Date.now();
   const need = [...new Set(mints)].filter((m) => {
     const hit = mintCache.get(m);
@@ -259,48 +247,6 @@ function parseLargest(largestRes: unknown): Array<{ address: string; amount: num
   return (value ?? [])
     .map((a) => ({ address: a.address ?? '', amount: uiAmountOf(a) ?? 0 }))
     .filter((a) => a.address && a.amount > 0);
-}
-
-/**
- * Lite holder concentration: supply + largest accounts only (2 RPC calls).
- * Excludes the given token accounts by ADDRESS (bonding-curve vaults) instead
- * of resolving owners. Caveat: unknown AMM vaults are NOT excluded here, so
- * concentration can read high for migrated coins — the full scan refines it.
- */
-async function fetchHolderInfoLite(
-  address: string,
-  excludeTokenAccounts: string[],
-  curveComplete: boolean | null,
-  knownSupply: number | null = null,
-): Promise<HolderInfo | null> {
-  // Without owner resolution we can only exclude pools we know by ADDRESS —
-  // the bonding curve, while the coin is still on it. Once it has graduated,
-  // its biggest "holder" is an AMM vault we can't identify here, and reporting
-  // it as a whale was a false alarm on nearly every migrated coin (it also
-  // kept them from ever qualifying for a full scan). So: numbers only when
-  // they're trustworthy; otherwise an honest "unknown" until the full scan —
-  // and don't spend two rate-limited RPC calls finding that out.
-  if (curveComplete !== false) return null;
-
-  const largestRes = await rpcCall(rpcUrlPool(), 'getTokenLargestAccounts', [address, { commitment: 'confirmed' }]);
-  const excluded = new Set(excludeTokenAccounts);
-  const accounts = parseLargest(largestRes).filter((a) => !excluded.has(a.address));
-  if (accounts.length === 0) return null;
-  const supply = knownSupply ?? (await fetchSupply(address));
-  if (supply === null || supply <= 0) return null;
-
-  const pct = (slice: Array<{ amount: number }>) =>
-    Math.min(100, (slice.reduce((s, a) => s + a.amount, 0) / supply) * 100);
-
-  return {
-    holderCount: null,
-    top5Pct: pct(accounts.slice(0, 5)),
-    top10Pct: pct(accounts.slice(0, 10)),
-    largestNonLpWalletPct: pct(accounts.slice(0, 1)),
-    bundledLaunchPct: null,
-    smartMoneyPct: null, // needs owner resolution — full scans only
-    devHoldsPct: null, // needs owner resolution — full scans only
-  };
 }
 
 /** Fallback only — the mint account normally provides the supply. */

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CRYPTO-KING — Solana Gem Finder & Rug Scanner",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Read-only gem finder and rug scanner for Solana meme coins. Spots launches early, follows your holds, warns when the thesis breaks. Risk information only — cannot detect all scams, does not guarantee profits. Not financial advice.",
   "permissions": [
     "storage",
@@ -10,16 +10,13 @@
     "alarms"
   ],
   "host_permissions": [
-    "https://gmgn.ai/*",
-    "https://frontend-api-v3.pump.fun/*",
     "https://api.dexscreener.com/*",
-    "https://api.mainnet-beta.solana.com/*",
     "https://*.helius-rpc.com/*",
     "https://api.rugcheck.xyz/*",
     "https://api.twitter.com/*",
     "https://lite-api.jup.ag/*",
     "https://api.geckoterminal.com/*",
-    "https://rpc.magicblock.app/*"
+    "https://api.jup.ag/*"
   ],
   "background": {
     "service_worker": "background/service-worker.js",

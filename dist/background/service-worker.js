@@ -2,68 +2,12 @@
 var MOCK_MODE = false;
 var DEBUG = false;
 var EUR_PER_USD = 1;
-var GMGN = {
-  baseUrl: "https://gmgn.ai",
-  endpoints: {
-    /** Core security object: renounced_mint, renounced_freeze_account, burn_ratio/burn_status,
-     *  top_10_holder_rate, is_honeypot, is_blacklist, buy_tax/sell_tax/average_tax, lock_summary. */
-    security: "/api/v1/mutil_window_token_security_launchpad/sol/{address}",
-    /** decimals, holder_count, total_supply, circulating_supply, liquidity, creation_timestamp, biggest_pool_address. */
-    tokenInfo: "/api/v1/token_info/sol/{address}",
-    /** mc, symbol, name, socials (twitter/website/telegram), price_24_change. */
-    tokenPreview: "/api/v1/live/token_preview/sol/{address}",
-    /** launchpad, fee_authority, is_locked, royalty bps (Token-2022 fee data). */
-    feeDistribution: "/api/v1/token_fee_distribution/sol/{address}",
-    /** recommend_sell_slippage, has_tax — honeypot / high-slippage signal. */
-    recommendSlippage: "/api/v1/recommend_slippage/sol/{address}",
-    /** Holder concentration: top_10_holder_rate, top70_sniper_hold_rate, per-wallet maker_token_tags, smart-money counts. */
-    topBuyers: "/defi/quotation/v1/tokens/top_buyers/sol/{address}"
-  },
-  /**
-   * Common query string GMGN attaches to every call. Values below are neutral
-   * defaults; replace with the ones from your own DevTools capture if GMGN
-   * starts rejecting requests (they are tracking params, not auth).
-   */
-  commonParams: {
-    device_id: "crypto-king-ext",
-    client_id: "gmgn_web",
-    from_app: "gmgn",
-    app_ver: "1.0.0",
-    tz_name: "Europe/Berlin",
-    tz_offset: "3600",
-    app_lang: "en",
-    os: "web"
-  },
-  /** Extra headers if GMGN requires them (keep empty unless needed). */
-  headers: {}
-};
-var PUMPFUN = {
-  enabled: true,
-  baseUrl: "https://frontend-api-v3.pump.fun",
-  /** Single-coin object: creator, created_timestamp, complete, reserves, market_cap, socials, is_banned, token_program. */
-  coinEndpoint: "/coins/{address}",
-  /** Newest-coins list for the Live feed. sort=created_timestamp gives fresh launches first. */
-  listEndpoint: "/coins?offset={offset}&limit={limit}&sort=created_timestamp&order=DESC&includeNsfw=false",
-  /** Coins previously created by a wallet — powers the serial-deployer check. Unverified path; degrades to null. */
-  creatorCoinsEndpoint: "/coins/user-created-coins/{creator}?offset=0&limit=20&includeNsfw=true"
-};
 var LIVE_FEED = {
   enabled: true,
-  /** How many newest coins to pull from the source each poll. */
-  fetchCount: 80,
-  /**
-   * Max NEW coins to risk-scan per poll. Feed scans are LITE — one RPC call
-   * (mint/freeze authority, the top rug check) + pump.fun. The default is tuned
-   * to move fast on the public RPC without tripping its rate limit; with a
-   * Helius key (see SOLANA.rpcUrl) push this to 30–50 for a real firehose.
-   */
-  scanBudgetPerPoll: 14,
-  /** Parallel lite scans per poll (per-host rate limiter still applies). */
-  scanConcurrency: 4,
-  /** Panel auto-refresh / poll interval in ms. Lower = catch launches sooner
-   *  (newest coins are scanned first each poll). 6s is aggressive but safe on
-   *  the public RPC with lite scans; drop to 3–4s once you add a Helius key. */
-  pollIntervalMs: 6e3,
+  /** Panel refresh / sweep interval. Each sweep pulls the ~30 newest launches
+   *  (about 45 a minute are created) and re-checks up to 198 watched ones in
+   *  two batched requests, so nothing is missed and the free limit holds. */
+  pollIntervalMs: 1e4,
   /** Drop coins older than this many minutes from the feed (keep it "fresh launches"). */
   maxAgeMinutes: 180,
   /** Feed cache size. */
@@ -96,17 +40,35 @@ var GECKO = {
   enabled: true,
   baseUrl: "https://api.geckoterminal.com/api/v2",
   /** Daily candles to request per coin (max useful window for the pillars). */
-  historyDays: 90,
-  /** Discovery lists for the radar. Short trending windows on purpose: the
-   *  24h-only list and the "most traded" list are dominated by coins that
-   *  already ran ($100M+, months old) — not what an early holder needs. */
-  discoveryPaths: [
-    "/networks/solana/trending_pools?duration=1h&page=1",
-    "/networks/solana/trending_pools?duration=6h&page=1",
-    "/networks/solana/trending_pools?duration=6h&page=2",
-    "/networks/solana/trending_pools?duration=24h&page=1",
-    "/networks/solana/trending_pools?duration=24h&page=2"
-  ]
+  historyDays: 90
+};
+var ACTIVITY = {
+  churnVolLiq: 20,
+  extremeVolLiq: 150,
+  fakeMaxPeople: 4,
+  realMinPeople: 15
+};
+var NURSERY = {
+  maxAgeMinutes: 360,
+  maxSize: 900,
+  /** Re-measured per sweep (99 per request). */
+  recheckPerSweep: 198,
+  /** [age below (min), re-measure every (min)] */
+  schedule: [
+    [6, 1.5],
+    [30, 4],
+    [120, 10],
+    [1e5, 20]
+  ],
+  /** [measured at age ≥ (min), needs at least this many holders] */
+  minHolders: [
+    [4, 8],
+    [12, 20],
+    [40, 40],
+    [120, 80]
+  ],
+  /** Dropped once below this share of its own peak market cap. */
+  minPeakShare: 0.2
 };
 var EARLY_GEM = {
   enabled: true,
@@ -132,10 +94,7 @@ var EARLY_GEM = {
   // supply held by wallets RugCheck's funding graph flags as insiders
   maxDevPct: 5,
   maxLargestWalletPct: 8,
-  maxTop10Pct: 30,
-  /** Current cap below this share of its all-time high = the pump-and-dump
-   *  already happened. */
-  minAthRatio: 0.3,
+  maxTop10Pct: 38,
   /** Holder growth benchmarks (new holders per hour) from early-winner data. */
   strongHoldersPerHour: 50,
   okHoldersPerHour: 15,
@@ -159,13 +118,9 @@ var LONG_HOLD = {
   candidateScore: 70,
   watchScore: 50,
   /** Hard disqualifiers (any one → NOT A HOLD). */
-  maxLargestWalletPct: 5,
+  maxLargestWalletPct: 8,
   maxDevPct: 5,
-  maxTop10Pct: 40,
-  /** Daily volume ÷ liquidity above this is almost certainly wash trading. */
-  washVolLiqRatio: 10,
-  /** …above this it's suspicious (scored, not disqualified). */
-  suspiciousVolLiqRatio: 5,
+  maxTop10Pct: 38,
   /** Close below this share of the all-time high WITH lower lows = death spiral. */
   deathSpiralAthShare: 0.1,
   /** Radar sweep: how often, and how many candidates get a full deep check
@@ -178,10 +133,13 @@ var LONG_HOLD = {
   /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
    *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
    *  by early conviction, 3+ days by the long-hold screen. */
-  radarMinAgeDays: 1,
+  radarMinAgeDays: 0.25,
+  // the nursery covers the first 6 hours
+  /** Watched coins re-screened per tick (99 per request). */
+  radarScreenPerTick: 200,
   radarMaxAgeDays: 21,
-  radarMinLiquidityUsd: 25e3,
-  radarMinMcapUsd: 1e5,
+  radarMinLiquidityUsd: 7500,
+  radarMinMcapUsd: 3e4,
   radarMaxMcapUsd: 5e6,
   /** Keep this many coins in the radar list (deep-checked + quick-screened). */
   radarMaxRows: 80,
@@ -195,7 +153,9 @@ var LONG_HOLD = {
 };
 var JUPITER = {
   enabled: true,
-  quoteUrl: "https://lite-api.jup.ag/swap/v1/quote",
+  /** Hosts tried in order. lite-api is the keyless host Jupiter is retiring;
+   *  api.jup.ag is its keyless successor (slower limit). Both verified live. */
+  bases: ["https://lite-api.jup.ag", "https://api.jup.ag"],
   /** Wide tolerance: we want the route and its price impact, not a tight fill. */
   slippageBps: 5e3
 };
@@ -211,26 +171,12 @@ var DEXSCREENER = {
 };
 var SOLANA = {
   /**
-   * Authoritative fallback for mint/freeze authority, Token-2022 fees, and
-   * top-holder accounts. Public mainnet RPC works but is heavily rate-limited.
-   * For reliable data (and metadata-mutability via DAS getAsset) use a free
-   * Helius key: https://www.helius.dev
-   *   → 'https://mainnet.helius-rpc.com/?api-key=YOUR_KEY'
+   * Your own RPC endpoint, if you have one ('' = none). There is no working
+   * default: the free public endpoint answers browser extensions with 403.
+   * RugCheck's report covers the same on-chain checks without a key; a free
+   * Helius key (paste it in the popup) adds a direct, faster second opinion.
    */
-  rpcUrl: "https://api.mainnet-beta.solana.com",
-  /**
-   * Extra FREE, no-signup RPC endpoints to spread load across (failover order).
-   * The scanner tries the primary first, then these — so one endpoint being
-   * rate-limited doesn't stall a scan. Empty by default (the tool works fine on
-   * the single public endpoint); paste any keyless Solana RPCs you trust here
-   * to speed up without ever creating an account. A Helius key, if set, takes
-   * priority over this whole list.
-   */
-  fallbackRpcUrls: [
-    // Keyless endpoint that still serves getTokenLargestAccounts (the public
-    // one answers 429 for it). Tried only after the primary fails a call.
-    "https://rpc.magicblock.app/mainnet"
-  ],
+  rpcUrl: "",
   /** DAS (getAsset) is only available on Helius-style RPCs. Auto-detected from the URL. */
   get supportsDas() {
     return this.rpcUrl.includes("helius");
@@ -276,6 +222,9 @@ var RUGCHECK = {
 var RATE_LIMITS_MS = {
   default: 1100,
   "gmgn.ai": 400,
+  /** Jupiter keyless: ~60/min on lite-api, ~30/min on api.jup.ag. */
+  "lite-api.jup.ag": 1050,
+  "api.jup.ag": 2100,
   /** DexScreener publishes 300 req/min for its token/pair endpoints (=200ms);
    *  250ms stays under it. It drives the rug/dump checks, so it must not crawl
    *  at the 1.1s default. */
@@ -346,6 +295,12 @@ var WEIGHTS = {
   // Age & behavior (medium)
   youngTokenAbnormalVolume: 10,
   // age < LIMITS.youngAgeMinutes with abnormal volume
+  mayhemActive: 25,
+  // platform bot holds half the supply and moves the price
+  flaggedSuspicious: 40,
+  // Jupiter's own suspicious-token flag
+  repeatLauncher: 5,
+  // a few earlier coins, none graduated
   serialDeployer: 15,
   // creator launched many coins, most dead (see LIMITS.serial*)
   devHoldingsHigh: 10,
@@ -379,17 +334,17 @@ var LIMITS = {
   // "looks distributed but is effectively concentrated"
   bundledPct: 20,
   thinLiquidityEur: 5e4,
-  thinLiqMcapEur: 5e5,
+  thinLiqMcapEur: 15e5,
   microMcapEur: 5e4,
   youngAgeMinutes: 30,
   smartMoneyStrongWallets: 3,
-  serialMinLaunches: 3,
+  serialMinLaunches: 10,
   // serial-deployer factor needs at least this many prior coins…
-  serialDeadRatio: 0.7,
+  serialDeadRatio: 0.9,
   // …with at least this share dead/abandoned
   earlyWhalePct: 5,
   // % of TOTAL supply in one non-curve wallet while still on the curve
-  earlyTop10Pct: 15,
+  earlyTop10Pct: 32,
   // % of TOTAL supply in top-10 non-curve wallets while on the curve
   devHoldsPct: 5
   // creator holdings at/above this % → devHoldingsHigh risk
@@ -428,16 +383,16 @@ var QUALITY_WEIGHTS = {
   // ≥ QUALITY_LIMITS.minHolderCount holders
   liquidityDepth: 10,
   // liq ≥ minLiquidityEur AND liq/mcap ≥ minLiqMcapRatio
-  organicVolume: 5,
-  // vol24h/mcap inside a sane band
+  realBuyers: 10,
+  // ≥ QUALITY_LIMITS.minRealBuyers people (bots excluded) bought in 24h
+  realBuyersMany: 5,
+  // …and three times that
   graduated: 10,
   // bonding curve completed — survived the launchpad
   survived7d: 10,
   survived24h: 5,
   curveTraction: 10,
   // still on the curve but real buyers pushed mcap ≥ curveTractionMinEur
-  communityActivity: 5,
-  // launchpad comment count ≥ minReplies
   smartWalletStrong: 20,
   // YOUR tracked wallets hold ≥ smartWalletStrongPct of supply
   smartWalletLight: 10,
@@ -447,14 +402,11 @@ var QUALITY_WEIGHTS = {
 };
 var QUALITY_LIMITS = {
   healthyTop10Pct: 30,
-  minHolderCount: 1e3,
-  largeHolderCount: 1e4,
-  minLiquidityEur: 3e4,
+  minHolderCount: 500,
+  largeHolderCount: 3e3,
+  minLiquidityEur: 15e3,
   minLiqMcapRatio: 0.08,
-  volMcapMin: 0.2,
-  volMcapMax: 8,
-  curveTractionMinEur: 2e4,
-  minReplies: 20,
+  minRealBuyers: 15,
   smartWalletStrongPct: 15,
   smartWalletLightPct: 5,
   minGraduationRate: 0.5,
@@ -658,38 +610,57 @@ function hostOf(url) {
   }
 }
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function fetchJson(url, init) {
+var cooldown = /* @__PURE__ */ new Map();
+var COOLDOWN_429_MS = 15e3;
+var COOLDOWN_FAILS_MS = 45e3;
+async function fetchJson(url, init, opts = {}) {
   const host = hostOf(url);
+  const isRpc = init?.method === "POST";
   let st = hostState.get(host);
   if (!st) {
     st = { nextAt: 0, chain: Promise.resolve() };
     hostState.set(host, st);
   }
-  const run = st.chain.then(async () => {
-    const wait = st.nextAt - Date.now();
+  const state = st;
+  const run = state.chain.then(async () => {
+    if (!isRpc && Date.now() < (cooldown.get(host)?.until ?? 0)) return null;
+    const wait = state.nextAt - Date.now();
     if (wait > 0) await sleep(wait);
-    st.nextAt = Date.now() + rateLimitFor(host);
+    state.nextAt = Date.now() + rateLimitFor(host);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const failed = (status) => {
+      record(host, false, status);
+      if (isRpc) return;
+      const c = cooldown.get(host) ?? { until: 0, fails: 0 };
+      c.fails++;
+      if (status === 429) c.until = Date.now() + COOLDOWN_429_MS;
+      else if (c.fails >= 3) c.until = Date.now() + COOLDOWN_FAILS_MS;
+      cooldown.set(host, c);
+    };
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
       if (!res.ok) {
-        record(host, res.status === 404, res.status);
-        if (res.status !== 404) console.warn(`[CRYPTO-KING] ${host} responded ${res.status} for ${url}`);
+        if (res.status === 404 && opts.missOk) record(host, true, 404);
+        else {
+          failed(res.status);
+          console.warn(`[CRYPTO-KING] ${host} responded ${res.status} for ${url.slice(0, 200)}`);
+        }
         return null;
       }
       const body = await res.json();
       record(host, true, res.status);
+      cooldown.delete(host);
       return body;
     } catch (err) {
-      record(host, false, 0);
-      console.warn(`[CRYPTO-KING] fetch failed for ${url}:`, err);
+      failed(0);
+      console.warn(`[CRYPTO-KING] fetch failed for ${url.slice(0, 200)}:`, err);
       return null;
     } finally {
       clearTimeout(timer);
     }
   });
-  st.chain = run.catch(() => void 0);
+  state.chain = run.catch(() => void 0);
   return run;
 }
 async function rpcCall(rpcUrl, method, params) {
@@ -783,7 +754,7 @@ var BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 async function fetchDailyCandles(poolAddress, days = GECKO.historyDays) {
   if (MOCK_MODE || !GECKO.enabled || !BASE58_RE.test(poolAddress)) return null;
   const url = `${GECKO.baseUrl}/networks/solana/pools/${poolAddress}/ohlcv/day?aggregate=1&limit=${days}&currency=usd`;
-  return parseCandles(await fetchJson(url));
+  return parseCandles(await fetchJson(url, void 0, { missOk: true }));
 }
 function parseCandles(json) {
   const list = pick(json, ["data.attributes.ohlcv_list"]);
@@ -802,97 +773,29 @@ function parseCandles(json) {
   for (const k of out) byDay.set(k.t, k);
   return [...byDay.values()];
 }
-async function fetchTokenInfo(mint) {
-  if (MOCK_MODE || !GECKO.enabled || !BASE58_RE.test(mint)) return null;
-  return parseTokenInfo(await fetchJson(`${GECKO.baseUrl}/networks/solana/tokens/${mint}/info`));
-}
-function parseTokenInfo(json) {
-  const attrs = pick(json, ["data.attributes"]);
-  if (!attrs || typeof attrs !== "object") return null;
-  const websites = pick(attrs, ["websites"]);
-  const handle2 = asString(pick(attrs, ["twitter_handle"]));
-  const tg = asString(pick(attrs, ["telegram_handle"]));
-  return {
-    holderCount: asNumber(pick(attrs, ["holders.count"])),
-    twitter: handle2 ? `https://x.com/${handle2.replace(/^@/, "")}` : null,
-    telegram: tg ? `https://t.me/${tg.replace(/^@/, "")}` : null,
-    website: Array.isArray(websites) ? asString(websites[0]) : null
-  };
-}
-async function fetchPool(poolAddress) {
-  if (MOCK_MODE || !GECKO.enabled || !BASE58_RE.test(poolAddress)) return null;
-  const json = await fetchJson(`${GECKO.baseUrl}/networks/solana/pools/${poolAddress}`);
-  const data = pick(json, ["data"]);
-  return data ? parsePools({ data: [data] })[0] ?? null : null;
-}
-async function fetchRadarPools() {
-  if (MOCK_MODE || !GECKO.enabled) return [];
-  const pools = [];
-  for (const path of GECKO.discoveryPaths) {
-    pools.push(...parsePools(await fetchJson(`${GECKO.baseUrl}${path}`)));
+
+// lib/activity.ts
+function assessFlow(volume24h, liquidity, a, t = ACTIVITY) {
+  const volLiq = volume24h !== null && liquidity ? volume24h / liquidity : null;
+  const people = a?.organicBuyers24h ?? null;
+  if (volLiq !== null && volLiq > t.churnVolLiq && people !== null && people < t.fakeMaxPeople) {
+    return {
+      verdict: "fake",
+      volLiq,
+      note: `Volume is ${Math.round(volLiq)}\xD7 its liquidity but only ${people} real ${people === 1 ? "person" : "people"} bought in 24h \u2014 bots trading with themselves.`
+    };
   }
-  const byMint = /* @__PURE__ */ new Map();
-  for (const p of pools) {
-    const prev = byMint.get(p.mint);
-    if (!prev || (p.liquidityUsd ?? 0) > (prev.liquidityUsd ?? 0)) byMint.set(p.mint, p);
+  if (volLiq !== null && people === null && volLiq > t.extremeVolLiq) {
+    return { verdict: "fake", volLiq, note: `Volume is ${Math.round(volLiq)}\xD7 its liquidity \u2014 almost certainly wash-traded.` };
   }
-  return [...byMint.values()];
+  if (people === null) return { verdict: "unknown", volLiq, note: null };
+  return people >= t.realMinPeople ? { verdict: "real", volLiq, note: null } : { verdict: "thin", volLiq, note: null };
 }
-async function fetchNewPools(pages = 2) {
-  if (MOCK_MODE || !GECKO.enabled) return [];
-  const out = [];
-  for (let page = 1; page <= pages; page++) {
-    out.push(...parsePools(await fetchJson(`${GECKO.baseUrl}/networks/solana/new_pools?page=${page}`)));
-  }
-  return out;
-}
-var NOT_MEMES = /* @__PURE__ */ new Set([
-  "So11111111111111111111111111111111111111112",
-  // wSOL
-  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  // USDC
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-  // USDT
-  "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-  // JUP
-  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
-  // RAY
-  "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
-  // JTO
-  "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
-  // PYTH
-  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
-  // mSOL
-  "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
-  // jitoSOL
-  "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1"
-  // bSOL
-]);
-function parsePools(json) {
-  const data = pick(json, ["data"]);
-  if (!Array.isArray(data)) return [];
-  const out = [];
-  for (const p of data) {
-    const baseId = asString(pick(p, ["relationships.base_token.data.id"]));
-    const mint = baseId?.startsWith("solana_") ? baseId.slice("solana_".length) : null;
-    const pool = asString(pick(p, ["attributes.address"]));
-    if (!mint || !pool || !BASE58_RE.test(mint) || NOT_MEMES.has(mint)) continue;
-    const created = asString(pick(p, ["attributes.pool_created_at"]));
-    const createdMs = created ? Date.parse(created) : NaN;
-    out.push({
-      mint,
-      pool,
-      name: asString(pick(p, ["attributes.name"])),
-      createdMs: Number.isFinite(createdMs) ? createdMs : null,
-      liquidityUsd: asNumber(pick(p, ["attributes.reserve_in_usd"])),
-      // Prefer real market cap; FDV equals it for fixed-supply memes.
-      marketCapUsd: asNumber(pick(p, ["attributes.market_cap_usd", "attributes.fdv_usd"])),
-      volume24hUsd: asNumber(pick(p, ["attributes.volume_usd.h24"])),
-      buyers24h: asNumber(pick(p, ["attributes.transactions.h24.buyers"])),
-      sellers24h: asNumber(pick(p, ["attributes.transactions.h24.sellers"]))
-    });
-  }
-  return out;
+function holderPace(holderCount, ageHours, a) {
+  if (holderCount === null) return null;
+  if (ageHours !== null && ageHours < 1) return holderCount / Math.max(ageHours, 1 / 12);
+  const added = (change) => change == null || change <= -100 ? null : holderCount - holderCount / (1 + change / 100);
+  return added(a?.holderChange1h);
 }
 
 // lib/liveState.ts
@@ -967,111 +870,110 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (whale !== null && whale > t.maxLargestWalletPct) hard(`One wallet already holds ${whale.toFixed(1)}%.`);
   const top10 = a.holders?.top10Pct ?? null;
   if (top10 !== null && top10 > t.maxTop10Pct) hard(`Top 10 wallets hold ${top10.toFixed(0)}% \u2014 snipers/insiders own it.`);
-  const athR = L?.athRatio ?? null;
-  if (athR !== null && athR < t.minAthRatio) {
-    hard(`Already ${Math.round((1 - athR) * 100)}% below its peak \u2014 the pump-and-dump happened.`);
+  if (a.suspicious === true) hard("Flagged as suspicious by Jupiter.");
+  if (L?.mayhem === true) {
+    hard("pump.fun's Mayhem bot holds half the supply and is moving the price \u2014 the market cap isn't real demand yet.");
   }
-  const volLiq = a.market?.volume24hEur != null && liq ? a.market.volume24hEur / liq : null;
-  if (volLiq !== null && volLiq > 10) hard(`Volume ${volLiq.toFixed(0)}\xD7 liquidity \u2014 wash trading.`);
+  const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
+  if (flow.verdict === "fake") hard(flow.note);
+  const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
+  const fromPeak = peak > 0 && mcap !== null ? mcap / peak : null;
   const live = assessLiveState(a.market);
   if (live.state === "DEAD") hard(`Already rugged/dead \u2014 ${live.reasons[0] ?? "market collapsed."}`);
   if (live.state === "DUMPING") dq.push(`Dumping right now \u2014 ${live.reasons[0] ?? "falling hard."}`);
-  const cm = acc(30);
-  const so = x.socials;
-  if (so.telegram) cm.score += 10;
-  if (so.twitter) cm.score += 8;
-  if (so.website) cm.score += 5;
-  const n = Number(so.telegram) + Number(so.twitter) + Number(so.website);
-  if (n === 3) cm.good.push("Telegram + X + website \u2014 launches like this graduate ~17\xD7 more often.");
-  else if (so.telegram) cm.good.push("Has a Telegram \u2014 the strongest single launch signal (8.9\xD7).");
-  if (n < 3) cm.bad.push(`Missing ${[!so.telegram && "Telegram", !so.twitter && "X", !so.website && "website"].filter(Boolean).join(", ")}.`);
-  const replies = L?.replyCount ?? null;
-  if (replies === null) cm.unknown.push("launchpad replies");
-  else if (replies >= 50) {
-    cm.score += 4;
-    cm.good.push(`${replies} replies on pump.fun \u2014 people are talking.`);
-  } else if (replies >= 15) cm.score += 2;
-  if (x.holderCount !== null) {
-    if (x.holderCount >= 500) {
-      cm.score += 3;
-      cm.good.push(`${x.holderCount.toLocaleString("en-US")} holders already.`);
-    } else if (x.holderCount >= 200) cm.score += 1;
+  const ageHours = a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null;
+  const holders = a.holders?.holderCount ?? null;
+  const act = a.activity ?? null;
+  const cm = acc(25);
+  const so = a.socials;
+  const has = { site: Boolean(so?.website), x: Boolean(so?.twitter), tg: Boolean(so?.telegram) };
+  if (has.site) cm.score += 6;
+  if (has.x) cm.score += 5;
+  if (has.tg) cm.score += 4;
+  if (has.site && has.x && has.tg) cm.good.push("Website, X and Telegram \u2014 a team that intends to stay.");
+  else if (has.site && has.x) cm.good.push("Has a website and X.");
+  else if (!has.site && !has.x && !has.tg) cm.bad.push("No website, X or Telegram \u2014 nowhere for a community to form.");
+  else cm.bad.push(`Missing ${[!has.site && "website", !has.x && "X", !has.tg && "Telegram"].filter(Boolean).join(", ")}.`);
+  if (holders === null) cm.unknown.push("holder count");
+  else {
+    cm.score += holders >= 1e3 ? 10 : holders >= 500 ? 8 : holders >= 250 ? 6 : holders >= 100 ? 4 : holders >= 40 ? 2 : 0;
+    if (holders >= 250) cm.good.push(`${holders.toLocaleString("en-US")} holders.`);
+    else if (holders < 40) cm.bad.push(`Only ${holders} holders so far.`);
   }
   const fl = acc(30);
   if (top10 === null) fl.unknown.push("top-10 concentration");
   else {
-    fl.score += top10 <= 10 ? 12 : top10 <= 15 ? 8 : top10 <= 20 ? 4 : 0;
-    (top10 <= 15 ? fl.good : fl.bad).push(`Top 10 wallets hold ${top10.toFixed(1)}% (curve/pool excluded).`);
+    fl.score += top10 <= 15 ? 11 : top10 <= 20 ? 9 : top10 <= 25 ? 6 : top10 <= 30 ? 3 : 0;
+    (top10 <= 22 ? fl.good : fl.bad).push(`Top 10 wallets hold ${top10.toFixed(1)}% (pool excluded).`);
   }
-  if (whale === null) fl.unknown.push("largest wallet");
-  else fl.score += whale <= 2 ? 8 : whale <= 3 ? 6 : whale <= 5 ? 3 : 0;
+  if (whale === null) fl.unknown.push("largest single wallet (full check)");
+  else fl.score += whale <= 3 ? 7 : whale <= 4 ? 5 : whale <= 6 ? 2 : 0;
   if (dev === null) fl.unknown.push("dev holdings");
   else {
-    fl.score += dev <= 1 ? 6 : dev <= 3 ? 4 : dev <= 5 ? 2 : 0;
-    if (dev <= 1) fl.good.push("Dev holds ~nothing \u2014 no team bag over your head.");
+    fl.score += dev <= 0.5 ? 6 : dev <= 2 ? 4 : dev <= t.maxDevPct ? 2 : 0;
+    if (dev <= 0.5) fl.good.push("Dev holds almost nothing \u2014 no team bag over your head.");
   }
   const d = a.deployer;
-  if (d?.priorLaunches != null && d.graduatedLaunches != null && d.priorLaunches >= 2 && d.graduatedLaunches / d.priorLaunches >= 0.5) {
+  if (d?.priorLaunches == null) fl.unknown.push("dev's launch history");
+  else if (d.priorLaunches === 0) {
     fl.score += 4;
-    fl.good.push(`Creator has a track record \u2014 ${d.graduatedLaunches}/${d.priorLaunches} past coins graduated.`);
-  } else if (d?.priorLaunches == null) fl.unknown.push("creator history");
-  const mo = acc(25);
+    fl.good.push("Dev's first coin \u2014 not a launch farm.");
+  } else if ((d.graduatedLaunches ?? 0) / d.priorLaunches >= 0.3) {
+    fl.score += 6;
+    fl.good.push(`Dev has a track record \u2014 ${d.graduatedLaunches} of ${d.priorLaunches} earlier coins graduated.`);
+  } else fl.bad.push(`Dev launched ${d.priorLaunches.toLocaleString("en-US")} coins before; ${d.graduatedLaunches ?? 0} graduated.`);
+  const mo = acc(30);
   const prog = L?.curveProgressPct ?? null;
   if (L?.bondingCurveComplete === true) {
-    mo.score += 10;
-    mo.good.push("Graduated off the bonding curve \u2014 real buyers carried it.");
-  } else if (prog === null || x.ageHours === null) mo.unknown.push("curve progress");
+    mo.score += 8;
+    mo.good.push("Graduated off its bonding curve \u2014 buyers carried it all the way.");
+  } else if (prog === null) mo.unknown.push("curve progress");
   else {
-    const perHour = prog / Math.max(x.ageHours, 0.25);
-    mo.score += perHour >= 25 ? 10 : perHour >= 10 ? 6 : perHour >= 3 ? 3 : 0;
-    if (perHour >= 10) mo.good.push(`Filling its curve fast \u2014 ${prog.toFixed(0)}% in ${fmtAge(x.ageHours)}.`);
-    else if (perHour < 3) mo.bad.push(`Stalling \u2014 only ${prog.toFixed(0)}% of the curve after ${fmtAge(x.ageHours)}.`);
+    mo.score += prog >= 60 ? 7 : prog >= 35 ? 5 : prog >= 15 ? 3 : prog >= 6 ? 1 : 0;
+    if (prog >= 35) mo.good.push(`${prog.toFixed(0)}% of the way to graduating${ageHours !== null ? ` after ${fmtAge(ageHours)}` : ""}.`);
+    else if (prog < 6 && ageHours !== null && ageHours > 0.25) mo.bad.push(`Stalling \u2014 ${prog.toFixed(0)}% of the curve after ${fmtAge(ageHours)}.`);
   }
-  if (x.buyers24h !== null) {
-    mo.score += x.buyers24h >= 300 ? 8 : x.buyers24h >= 100 ? 5 : x.buyers24h >= 40 ? 2 : 0;
-    if (x.buyers24h >= 100) mo.good.push(`${x.buyers24h} different wallets buying \u2014 broad demand.`);
-  } else if (L?.kingOfTheHill === true) {
-    mo.score += 6;
-    mo.good.push("Reached king of the hill on pump.fun.");
-  } else mo.unknown.push("buyer breadth");
-  const buys = x.buyers24h ?? a.market?.buys1h ?? null;
-  const sells = x.sellers24h ?? a.market?.sells1h ?? null;
-  if (buys !== null && sells !== null && buys + sells > 0) {
+  const people = act?.organicBuyers1h ?? null;
+  if (people === null) mo.unknown.push("real buyers");
+  else {
+    mo.score += people >= 25 ? 10 : people >= 12 ? 8 : people >= 5 ? 5 : people >= 2 ? 2 : 0;
+    if (people >= 12) mo.good.push(`${people} real people (not bots) bought in the last hour.`);
+    else if (people === 0) mo.bad.push("No real buyers in the last hour \u2014 only bots.");
+  }
+  const pace = holderPace(holders, ageHours, act);
+  if (pace === null) mo.unknown.push("holder growth");
+  else {
+    mo.score += pace >= t.strongHoldersPerHour * 4 ? 8 : pace >= t.strongHoldersPerHour ? 6 : pace >= t.okHoldersPerHour ? 3 : pace > 0 ? 1 : 0;
+    if (pace >= t.strongHoldersPerHour) mo.good.push(`Gaining about ${Math.round(pace).toLocaleString("en-US")} holders an hour.`);
+    else if (pace < 0) mo.bad.push("Losing holders this hour.");
+  }
+  const buys = a.market?.buys1h ?? null;
+  const sells = a.market?.sells1h ?? null;
+  if (buys !== null && sells !== null && buys + sells >= 10) {
     if (buys >= sells) mo.score += 4;
-    else mo.bad.push(`More selling than buying (${sells} vs ${buys}).`);
-  }
-  if (athR !== null) {
-    if (athR >= 0.6) mo.score += 3;
-    else if (athR >= 0.4) mo.score += 1;
-    if (athR < 0.6) mo.bad.push(`${Math.round((1 - athR) * 100)}% below its peak.`);
-  }
-  const ch1h = a.market?.priceChange1h ?? null;
-  if (ch1h !== null && ch1h >= 300 && volLiq !== null && volLiq < 0.2) {
-    mo.score = Math.max(0, mo.score - 6);
-    mo.bad.push(`+${ch1h.toFixed(0)}% in an hour on thin volume \u2014 artificial pump pattern.`);
+    else if (sells > buys * 1.3) mo.bad.push(`More selling than buying this hour (${sells} vs ${buys}).`);
   }
   const cv = acc(15);
-  const hph = holdersPerHour(x.history, x.holderCount);
-  if (hph === null) cv.unknown.push("holder growth (builds up while tracked)");
-  else if (hph >= t.strongHoldersPerHour) {
-    cv.score += 6;
-    cv.good.push(`+${Math.round(hph)} holders/hour \u2014 the pace early winners show.`);
-  } else if (hph >= t.okHoldersPerHour) cv.score += 3;
-  else if (hph < 0) cv.bad.push("Holders are leaving.");
+  const ch24 = act?.holderChange24h ?? null;
+  if (ageHours !== null && ageHours >= 24 && ch24 !== null) {
+    cv.score += ch24 >= 20 ? 6 : ch24 >= 5 ? 4 : ch24 >= 0 ? 2 : 0;
+    if (ch24 >= 5) cv.good.push(`Holders up ${ch24.toFixed(0)}% in 24h.`);
+    else if (ch24 < -3) cv.bad.push(`Holders down ${Math.abs(ch24).toFixed(0)}% in 24h \u2014 people are leaving.`);
+  } else cv.unknown.push("holder trend past day one");
   const held = heldThroughDip(x.history);
   if (held === null) cv.unknown.push("reaction to its first dip");
   else if (held) {
     cv.score += 5;
-    cv.good.push("Community held through a 25%+ dip \u2014 holders didn't panic.");
+    cv.good.push("Holders stayed through a 25%+ dip \u2014 they didn't panic.");
   } else cv.bad.push("Holders sold out on the first dip.");
-  const first = x.history.find((h) => h.mcap !== null);
-  if (first?.mcap && mcap !== null) {
-    if (mcap >= first.mcap) cv.score += 4;
-  } else cv.unknown.push("trend since first sight");
+  if (fromPeak === null) cv.unknown.push("trend since first sight");
+  else if (fromPeak >= 0.6) cv.score += 4;
+  else if (fromPeak >= 0.4) cv.score += 1;
+  else cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below the best level we saw.`);
   const parts = [
-    ["community", "Community signals", cm],
+    ["community", "Community", cm],
     ["fairLaunch", "Fair launch", fl],
-    ["momentum", "Organic momentum", mo],
+    ["momentum", "Real momentum", mo],
     ["conviction", "Holder conviction", cv]
   ];
   const pillars = parts.map(([key, label, p]) => ({
@@ -1092,7 +994,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   else if (score >= t.promisingScore) verdict = "PROMISING";
   else verdict = "WEAK";
   return {
-    stage: stageForAge(x.ageHours),
+    stage: stageForAge(ageHours),
     verdict,
     score: verdict === "NO_DATA" ? null : score,
     pillars,
@@ -1101,19 +1003,9 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     strengths: pillars.flatMap((p) => p.good),
     concerns: pillars.flatMap((p) => p.bad),
     unverified: pillars.flatMap((p) => p.unknown),
-    ageHours: x.ageHours,
+    ageHours,
     curveProgressPct: prog
   };
-}
-function holdersPerHour(h, current2) {
-  const pts = h.filter((s) => s.holders !== null).map((s) => ({ at: s.at, n: s.holders }));
-  if (current2 !== null) pts.push({ at: Date.now(), n: current2 });
-  if (pts.length < 2) return null;
-  const a = pts[0];
-  const b = pts[pts.length - 1];
-  const hours = (b.at - a.at) / 36e5;
-  if (hours < 1) return null;
-  return (b.n - a.n) / hours;
 }
 function heldThroughDip(h) {
   let peakMcap = 0;
@@ -1170,7 +1062,7 @@ function fmtAge(h) {
 }
 
 // lib/health.ts
-var RPC_HOST = /solana\.com$|helius-rpc\.com$|magicblock\.app$/;
+var RPC_HOST = /solana\.com$|helius-rpc\.com$/;
 var WINDOW = 8;
 function statusOf(all) {
   const recent = all.slice(-WINDOW);
@@ -1180,6 +1072,7 @@ function statusOf(all) {
   return ok / recent.length >= 0.7 ? "ok" : "degraded";
 }
 function summarizeHealth(raw) {
+  const rank = { ok: 3, degraded: 2, down: 1, idle: 0 };
   const host = (h) => raw.find((r) => r.key === h);
   const recentOf = (keys) => keys.flatMap((k) => k.recent);
   const row = (id, label, recent, note = null) => ({
@@ -1188,41 +1081,35 @@ function summarizeHealth(raw) {
     status: statusOf(recent),
     note
   });
-  const rpcHosts = raw.filter((r) => !r.key.includes(" ") && RPC_HOST.test(r.key));
+  const jup = raw.filter((r) => r.key === "lite-api.jup.ag" || r.key === "api.jup.ag");
+  const jupStatus = jup.length ? jup.map((r) => statusOf(r.recent)).sort((a, b) => rank[b] - rank[a])[0] : "idle";
+  const rpcHosts = raw.filter((r) => {
+    const [h, method] = r.key.split(" ");
+    return method !== void 0 && method !== "getTokenLargestAccounts" && RPC_HOST.test(h);
+  });
   const holderRpc = raw.filter((r) => r.key.endsWith(" getTokenLargestAccounts"));
   const rug = host("api.rugcheck.xyz");
-  const rank = { ok: 3, degraded: 2, down: 1, idle: 0 };
   const perEndpoint = holderRpc.map((k) => k.blocked ? "down" : statusOf(k.recent));
   const holderRpcStatus = perEndpoint.length ? perEndpoint.reduce((best, cur) => rank[cur] > rank[best] ? cur : best, "idle") : "idle";
   const rugStatus = statusOf(rug?.recent ?? []);
-  let holderStatus;
-  let holderNote = null;
-  if (holderRpcStatus === "ok") holderStatus = "ok";
-  else if (rugStatus === "ok" || rugStatus === "degraded") {
-    holderStatus = holderRpcStatus === "idle" && rugStatus === "ok" ? "ok" : rugStatus;
-    if (holderRpcStatus === "down" || holderRpcStatus === "degraded") {
-      holderNote = "The free Solana RPC is refusing holder lookups \u2014 RugCheck is covering (full scans only).";
-    }
-  } else if (holderRpcStatus === "idle" && rugStatus === "idle") holderStatus = "idle";
-  else {
-    holderStatus = holderRpcStatus === "degraded" ? "degraded" : "down";
-    holderNote = 'Holder checks are failing, so coins will read as "not verified". A free Helius key (toolbar icon \u2192 Turbo) fixes this.';
-  }
+  const holderStatus = rank[holderRpcStatus] >= rank[rugStatus] ? holderRpcStatus : rugStatus;
+  const holderNote = holderStatus === "down" || holderStatus === "degraded" ? 'Wallet-level holder checks are failing, so full checks will read "not verified". A free Helius key (toolbar icon \u2192 Turbo) fixes this.' : null;
+  const launchNote = jupStatus === "down" ? "The launch source (Jupiter) is not answering. New coins resume automatically when it does." : null;
   return [
-    row("launches", "Launches", host("frontend-api-v3.pump.fun")?.recent ?? []),
-    row("prices", "Prices", host("api.dexscreener.com")?.recent ?? []),
-    row("chain", "Solana RPC", recentOf(rpcHosts)),
+    { id: "launches", label: "Launches & prices", status: jupStatus, note: launchNote },
     { id: "holders", label: "Holders", status: holderStatus, note: holderNote },
-    row("history", "History", host("api.geckoterminal.com")?.recent ?? []),
-    row("audit", "Audit", rug?.recent ?? []),
-    row("sell", "Sell check", host("lite-api.jup.ag")?.recent ?? [])
+    row("audit", "Rug audit", rug?.recent ?? []),
+    // Only shown when the user has added their own RPC / Helius key.
+    ...rpcHosts.length ? [row("chain", "Helius RPC", recentOf(rpcHosts))] : [],
+    row("pools", "Pools", host("api.dexscreener.com")?.recent ?? []),
+    row("history", "History", host("api.geckoterminal.com")?.recent ?? [])
   ];
 }
 
 // lib/picks.ts
 var TOP = /* @__PURE__ */ new Set(["CANDIDATE", "STRONG"]);
 var PASS = /* @__PURE__ */ new Set(["CANDIDATE", "STRONG", "WATCH", "PROMISING"]);
-function buildPicks(gems, radar, feed2, max = 20) {
+function buildPicks(gems, radar, feed, max = 20) {
   const out = /* @__PURE__ */ new Map();
   for (const r of radar) {
     if (r.kind !== "deep" || !r.passed || r.verdict === null || !PASS.has(r.verdict)) continue;
@@ -1260,7 +1147,7 @@ function buildPicks(gems, radar, feed2, max = 20) {
       deepChecked: true
     });
   }
-  for (const f of feed2) {
+  for (const f of feed) {
     if (out.has(f.address)) continue;
     if (f.insufficientData || f.liveState === "DEAD" || f.liveState === "DUMPING" || f.rugVerdict === "HIGH") continue;
     if (!f.early || f.early.verdict !== "STRONG") continue;
@@ -1283,50 +1170,58 @@ function buildPicks(gems, radar, feed2, max = 20) {
 }
 
 // lib/radarScreen.ts
-function quickScreen(m, ageDays, t = LONG_HOLD) {
-  const liq = m.liquidityUsd;
-  const mcap = m.marketCapUsd;
+function quickScreen(j, ageDays, t = LONG_HOLD) {
+  const liq = j.liquidityUsd;
+  const mcap = j.marketCapUsd;
   const fail = (reason, dead = false) => ({ pass: false, dead, reason, rank: 0, headline: reason });
   const live = assessLiveState({
-    priceEur: m.priceUsd,
+    priceEur: j.priceUsd,
     marketCapEur: mcap,
     liquidityEur: liq,
-    volume24hEur: m.volume24hUsd,
+    volume24hEur: j.h24.volumeUsd,
     lpStatus: "unknown",
     sellSimulation: null,
-    priceChange1h: m.priceChange1h,
-    priceChange6h: m.priceChange6h,
-    priceChange24h: m.priceChange24h,
-    buys1h: m.buys1h,
-    sells1h: m.sells1h
+    priceChange1h: j.h1.priceChange,
+    priceChange6h: j.h6.priceChange,
+    priceChange24h: j.h24.priceChange,
+    buys1h: j.h1.buys,
+    sells1h: j.h1.sells
   });
-  if (liq === null || liq < 5e3 || live.state === "DEAD") return fail("Dead \u2014 liquidity gone or price collapsed.", true);
+  if (liq === null || liq < 2500 || live.state === "DEAD") return fail("Dead \u2014 liquidity gone or price collapsed.", true);
   if (ageDays === null) return fail("Age unknown.");
-  if (ageDays < t.radarMinAgeDays) return fail("Under a day old \u2014 the gem tracker covers launches.");
+  if (ageDays < t.radarMinAgeDays) return fail("Only hours old \u2014 the Launches tab covers it.");
   if (ageDays > t.radarMaxAgeDays) return fail(`${Math.floor(ageDays)} days old \u2014 past the early window.`);
-  if (mcap === null || mcap < t.radarMinMcapUsd) return fail("Market cap too small to trade safely.");
+  if (mcap === null || mcap < t.radarMinMcapUsd) return fail("Market cap too small to trade.");
   if (mcap > t.radarMaxMcapUsd) return fail("Already big \u2014 the early run is done.");
   if (liq < t.radarMinLiquidityUsd) return fail("Liquidity too thin.");
-  if (liq / mcap < 0.03) return fail("Liquidity under 3% of cap \u2014 fragile.");
-  const vol = m.volume24hUsd;
-  if (vol !== null && vol / liq > t.washVolLiqRatio) return fail("Volume over 10\xD7 liquidity \u2014 wash trading.");
+  if (liq / mcap < 0.025) return fail("Liquidity under 2.5% of cap \u2014 fragile.");
+  if (j.graduated === false) return fail("Still on its bonding curve after hours \u2014 stalled.");
+  if (j.mintAuthorityActive === true || j.freezeAuthorityActive === true) return fail("Mint or freeze authority is live.");
+  if (j.suspicious) return fail("Flagged as suspicious by Jupiter.");
+  if (j.top10Pct !== null && j.top10Pct > t.maxTop10Pct) return fail(`Top 10 hold ${j.top10Pct.toFixed(0)}%.`);
+  if (j.devPct !== null && j.devPct > t.maxDevPct) return fail(`Dev holds ${j.devPct.toFixed(1)}%.`);
+  const people = j.h24.organicBuyers ?? (j.h24.traders !== null ? 0 : null);
+  const flow = assessFlow(j.h24.volumeUsd, liq, people === null ? null : { ...NO_ACTIVITY, organicBuyers24h: people });
+  if (flow.verdict === "fake") return fail(flow.note);
+  if (people !== null && people < 3) return fail(`Only ${people} real ${people === 1 ? "buyer" : "buyers"} in 24h \u2014 the rest is bots.`);
   if (live.state === "DUMPING") return fail(`Dumping \u2014 ${live.reasons[0] ?? "falling hard."}`);
-  if (m.priceChange24h !== null && m.priceChange24h <= -50) return fail("Down 50%+ in 24h.");
-  const buys = m.buys1h ?? 0;
-  const sells = m.sells1h ?? 0;
-  const tx = buys + sells;
-  let rank = Math.min(30, Math.log10(1 + tx) * 12);
-  const buyShare = tx > 0 ? buys / tx : 0;
-  rank += buyShare >= 0.6 ? 20 : buyShare >= 0.5 ? 12 : buyShare >= 0.4 ? 5 : 0;
-  const depth = liq / mcap;
-  rank += depth >= 0.15 ? 20 : depth >= 0.1 ? 15 : depth >= 0.05 ? 8 : 0;
-  const h6 = m.priceChange6h ?? 0;
-  const h24 = m.priceChange24h ?? 0;
-  rank += h6 > 0 && h24 > 0 ? 15 : h24 > 0 ? 8 : 0;
-  rank += ageDays <= 7 ? 15 : ageDays <= 14 ? 10 : 5;
-  const headline = `${fmtAge2(ageDays)} \xB7 ${usd(mcap)} cap \xB7 ${usd(liq)} liq` + (tx > 0 ? ` \xB7 ${buys}/${sells} buys/sells 1h` : "") + (m.priceChange24h !== null ? ` \xB7 ${m.priceChange24h >= 0 ? "+" : ""}${m.priceChange24h.toFixed(0)}% 24h` : "");
-  return { pass: true, dead: false, reason: null, rank: Math.round(rank), headline };
+  if (j.h24.priceChange !== null && j.h24.priceChange <= -50) return fail("Down 50%+ in 24h.");
+  const steps = (v, table) => v === null ? 0 : table.find(([min]) => v >= min)?.[1] ?? 0;
+  const rank = steps(people, [[80, 28], [40, 23], [20, 17], [8, 9], [3, 4]]) + steps(j.h24.holderChange, [[50, 18], [10, 14], [2, 10], [0, 5]]) + steps(j.holderCount, [[2e3, 16], [1e3, 13], [500, 9], [250, 5]]) + (j.top10Pct === null ? 0 : j.top10Pct <= 20 ? 14 : j.top10Pct <= 25 ? 10 : j.top10Pct <= 30 ? 5 : 0) + steps(liq / mcap, [[0.12, 9], [0.07, 6], [0.04, 3]]) + ((j.h24.priceChange ?? 0) > 0 ? 7 : 0) + (ageDays <= 3 ? 8 : ageDays <= 7 ? 6 : ageDays <= 14 ? 3 : 0);
+  const headline = `${fmtAge2(ageDays)} \xB7 ${usd(mcap)} cap \xB7 ${usd(liq)} liq` + (j.holderCount !== null ? ` \xB7 ${j.holderCount.toLocaleString("en-US")} holders` : "") + (people !== null ? ` \xB7 ${people} real buyers 24h` : "") + (j.h24.priceChange !== null ? ` \xB7 ${j.h24.priceChange >= 0 ? "+" : ""}${j.h24.priceChange.toFixed(0)}% 24h` : "");
+  return { pass: true, dead: false, reason: null, rank: Math.min(100, Math.round(rank)), headline };
 }
+var NO_ACTIVITY = {
+  holderChange1h: null,
+  holderChange24h: null,
+  organicBuyers1h: null,
+  organicBuyers24h: null,
+  traders1h: null,
+  traders24h: null,
+  netBuyers1h: null,
+  organicShare24h: null,
+  organicScore: null
+};
 function usd(v) {
   if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
   if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}k`;
@@ -1413,10 +1308,9 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
   if (dev !== null && dev > t.maxDevPct) disqualifiers.push(`Dev still holds ${dev.toFixed(1)}% of supply.`);
   const top10 = a.holders?.top10Pct ?? null;
   if (top10 !== null && top10 > t.maxTop10Pct) disqualifiers.push(`Top 10 wallets hold ${top10.toFixed(0)}% \u2014 too concentrated to survive.`);
-  const volLiq = a.market?.volume24hEur != null && liq ? a.market.volume24hEur / liq : null;
-  if (volLiq !== null && volLiq > t.washVolLiqRatio) {
-    disqualifiers.push(`24h volume is ${volLiq.toFixed(0)}\xD7 its liquidity \u2014 almost certainly wash-traded.`);
-  }
+  const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
+  if (flow.verdict === "fake") disqualifiers.push(flow.note);
+  if (a.suspicious === true) disqualifiers.push("Flagged as suspicious by Jupiter.");
   if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) disqualifiers.push("Creator is a serial launcher of dead coins.");
   const sv = acc2(20);
   const age = x.ageDays;
@@ -1438,38 +1332,37 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
     else sv.score += 2;
   }
   const cm = acc2(15);
-  if (x.socials.telegram) cm.score += 4;
-  if (x.socials.twitter) cm.score += 3;
-  if (x.socials.website) cm.score += 2;
-  const nSocial = Number(x.socials.telegram) + Number(x.socials.twitter) + Number(x.socials.website);
-  if (nSocial === 3) cm.good.push("X + Telegram + website \u2014 the pattern with a 17\xD7 higher survival rate.");
-  else if (nSocial === 0) cm.bad.push("No socials \u2014 coins without them almost never last.");
-  else cm.bad.push(`Missing ${[!x.socials.telegram && "Telegram", !x.socials.twitter && "X", !x.socials.website && "website"].filter(Boolean).join(", ")}.`);
-  if (x.holderCount === null) cm.unknown.push("holder count");
-  else if (x.holderCount >= 5e3) {
-    cm.score += 3;
-    cm.good.push(`${fmtInt(x.holderCount)} holders.`);
-  } else if (x.holderCount >= 1e3) {
-    cm.score += 1;
-    cm.good.push(`${fmtInt(x.holderCount)} holders \u2014 a growing community.`);
-  } else cm.bad.push(`Only ${fmtInt(x.holderCount)} holders.`);
-  const growth = holderGrowthPerDay(x.holderHistory);
-  if (growth === null) cm.unknown.push("holder growth (tracked over time \u2014 needs 1+ day of history)");
-  else if (growth >= 1) {
-    cm.score += 3;
-    cm.good.push(`Holders growing ~${growth.toFixed(1)}%/day.`);
-  } else if (growth >= 0) cm.score += 1;
-  else cm.bad.push(`Holders shrinking (${growth.toFixed(1)}%/day) \u2014 people are leaving.`);
+  const has = { site: Boolean(a.socials?.website), x: Boolean(a.socials?.twitter), tg: Boolean(a.socials?.telegram) };
+  if (has.site) cm.score += 2;
+  if (has.x) cm.score += 2;
+  if (has.tg) cm.score += 1;
+  if (has.site && has.x && has.tg) cm.good.push("Website, X and Telegram all active.");
+  else if (!has.site && !has.x && !has.tg) cm.bad.push("No website, X or Telegram \u2014 nowhere for a community to live.");
+  else cm.bad.push(`Missing ${[!has.site && "website", !has.x && "X", !has.tg && "Telegram"].filter(Boolean).join(", ")}.`);
+  const holders = a.holders?.holderCount ?? null;
+  if (holders === null) cm.unknown.push("holder count");
+  else {
+    cm.score += holders >= 5e3 ? 6 : holders >= 2e3 ? 5 : holders >= 1e3 ? 4 : holders >= 500 ? 2 : 0;
+    if (holders >= 1e3) cm.good.push(`${fmtInt(holders)} holders.`);
+    else if (holders < 500) cm.bad.push(`Only ${fmtInt(holders)} holders.`);
+  }
+  const growth = a.activity?.holderChange24h ?? null;
+  if (growth === null) cm.unknown.push("holder growth");
+  else {
+    cm.score += growth >= 5 ? 4 : growth >= 0.5 ? 3 : growth >= -1 ? 1 : 0;
+    if (growth >= 0.5) cm.good.push(`Holders growing \u2014 up ${growth.toFixed(1)}% in 24h.`);
+    else if (growth < -2) cm.bad.push(`Holders down ${Math.abs(growth).toFixed(1)}% in 24h \u2014 people are leaving.`);
+  }
   const ds = acc2(20);
   if (top10 === null) ds.unknown.push("top-10 concentration");
   else {
-    ds.score += top10 <= 15 ? 10 : top10 <= 25 ? 7 : top10 <= 35 ? 4 : 0;
+    ds.score += top10 <= 18 ? 10 : top10 <= 23 ? 8 : top10 <= 28 ? 5 : top10 <= 33 ? 2 : 0;
     (top10 <= 25 ? ds.good : ds.bad).push(`Top 10 real wallets hold ${top10.toFixed(0)}%.`);
   }
   if (whale === null) ds.unknown.push("largest wallet");
   else {
-    ds.score += whale <= 2 ? 6 : whale <= 4 ? 4 : whale <= t.maxLargestWalletPct ? 2 : 0;
-    if (whale <= 2) ds.good.push(`No whale \u2014 largest wallet ${whale.toFixed(1)}%.`);
+    ds.score += whale <= 3 ? 6 : whale <= 4 ? 5 : whale <= 5.5 ? 3 : whale <= t.maxLargestWalletPct ? 1 : 0;
+    if (whale <= 3.5) ds.good.push(`No whale \u2014 largest wallet ${whale.toFixed(1)}%.`);
   }
   if (dev === null) ds.unknown.push("dev holdings");
   else {
@@ -1481,39 +1374,32 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
     lq.score += 5;
     lq.good.push("LP burned \u2014 liquidity can never be pulled.");
   } else if (lp === "locked") {
-    lq.score += 3;
-    lq.bad.push("LP \u226590% locked or burned \u2014 if it is a time-lock, check when it expires.");
+    lq.score += 4;
+    lq.good.push("90%+ of the liquidity is locked or burned (if it is a time-lock, check when it ends).");
   } else if (lp === "unknown") lq.unknown.push("LP burn/lock");
   if (liq === null || mcap === null || mcap <= 0) lq.unknown.push("liquidity depth");
   else {
     const r = liq / mcap;
-    lq.score += r >= 0.1 ? 5 : r >= 0.05 ? 3 : r >= 0.03 ? 1 : 0;
-    lq.score += liq >= 25e4 ? 5 : liq >= 1e5 ? 3 : liq >= 5e4 ? 1 : 0;
+    lq.score += r >= 0.12 ? 5 : r >= 0.07 ? 3 : r >= 0.03 ? 1 : 0;
+    lq.score += liq >= 1e5 ? 5 : liq >= 4e4 ? 4 : liq >= 2e4 ? 3 : liq >= 1e4 ? 1 : 0;
     if (r < 0.03) lq.bad.push(`Liquidity only ${(r * 100).toFixed(1)}% of cap \u2014 price is fragile.`);
-    else if (liq >= 1e5) lq.good.push(`Deep liquidity ($${fmtK(liq)}, ${(r * 100).toFixed(0)}% of cap).`);
+    else if (liq >= 4e4) lq.good.push(`Solid liquidity ($${fmtK(liq)}, ${(r * 100).toFixed(0)}% of cap).`);
   }
   const dm = acc2(15);
-  if (volLiq === null) dm.unknown.push("volume vs liquidity");
-  else if (volLiq >= 0.1 && volLiq <= 1) {
-    dm.score += 5;
-    dm.good.push("Healthy trading volume for its liquidity.");
-  } else if (volLiq > 1 && volLiq <= 3) dm.score += 2;
-  else if (volLiq > t.suspiciousVolLiqRatio) dm.bad.push(`Volume ${volLiq.toFixed(1)}\xD7 liquidity \u2014 suspicious, possibly wash-traded.`);
-  else if (volLiq < 0.1) dm.bad.push("Barely trading \u2014 interest has faded.");
-  if (x.buyers24h === null) dm.unknown.push("unique buyers");
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people === null) dm.unknown.push("real buyers");
   else {
-    dm.score += x.buyers24h >= 300 ? 4 : x.buyers24h >= 100 ? 2 : 0;
-    if (x.buyers24h >= 300) dm.good.push(`${fmtInt(x.buyers24h)} different wallets bought in 24h \u2014 real demand.`);
-    else if (x.buyers24h < 50) dm.bad.push(`Only ${x.buyers24h} unique buyers in 24h.`);
-    if (x.sellers24h !== null && x.sellers24h > 0) {
-      if (x.buyers24h >= x.sellers24h * 0.8) dm.score += 3;
-      else dm.bad.push(`More wallets selling (${x.sellers24h}) than buying (${x.buyers24h}).`);
-    }
+    dm.score += people >= 80 ? 7 : people >= 40 ? 6 : people >= 20 ? 4 : people >= 8 ? 2 : 0;
+    if (people >= 40) dm.good.push(`${fmtInt(people)} real people (not bots) bought in 24h.`);
+    else if (people < 8) dm.bad.push(`Only ${people} real buyer${people === 1 ? "" : "s"} in 24h \u2014 the rest is bots.`);
   }
+  const organic = a.activity?.organicScore ?? null;
+  if (organic === null) dm.unknown.push("organic score");
+  else dm.score += organic >= 65 ? 5 : organic >= 55 ? 4 : organic >= 45 ? 2 : 0;
   const ch24 = a.market?.priceChange24h ?? null;
-  if (ch24 !== null && ch24 >= 100 && volLiq !== null && volLiq < 0.2) {
+  if (ch24 !== null && ch24 >= 100 && people !== null && people < 8) {
     dm.score = Math.max(0, dm.score - 5);
-    dm.bad.push(`Up ${ch24.toFixed(0)}% on thin volume \u2014 the signature of artificial price inflation.`);
+    dm.bad.push(`Up ${ch24.toFixed(0)}% with almost no real buyers \u2014 the signature of an artificial pump.`);
   }
   if (k && k.length >= 14) {
     const recent = avg(k.slice(-7).map((c) => c.v));
@@ -1625,14 +1511,6 @@ function stdevLogReturns(k) {
   const m = avg(r);
   return Math.sqrt(avg(r.map((v) => (v - m) ** 2)));
 }
-function holderGrowthPerDay(h) {
-  if (h.length < 2) return null;
-  const first = h[0];
-  const last = h[h.length - 1];
-  const days = (last.at - first.at) / 864e5;
-  if (days < 0.8 || first.holderCount <= 0) return null;
-  return (last.holderCount / first.holderCount - 1) * 100 / days;
-}
 var avg = (xs) => xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : 0;
 var fmtInt = (n) => Math.round(n).toLocaleString("en-US");
 function fmtK(n) {
@@ -1642,6 +1520,152 @@ function fmtK(n) {
 }
 function fmtDays(d) {
   return d < 1 ? `${Math.round(d * 24)}h` : `${Math.floor(d)} day${Math.floor(d) === 1 ? "" : "s"}`;
+}
+
+// lib/jupiterTokens.ts
+var BASE58_RE2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+var TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+var SOL_MINT = "So11111111111111111111111111111111111111112";
+var pos = (v) => v !== null && v >= 0 ? v : null;
+var pct = (v) => v !== null && v >= 0 && v <= 100 ? v : null;
+function parseStats(x) {
+  const n = (k) => asNumber(pick(x, [k]));
+  const sum = (a, b) => a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+  return {
+    priceChange: n("priceChange"),
+    holderChange: n("holderChange"),
+    volumeUsd: sum(n("buyVolume"), n("sellVolume")),
+    organicVolumeUsd: sum(n("buyOrganicVolume"), n("sellOrganicVolume")),
+    buys: pos(n("numBuys")),
+    sells: pos(n("numSells")),
+    traders: pos(n("numTraders")),
+    organicBuyers: pos(n("numOrganicBuyers")),
+    netBuyers: n("numNetBuyers")
+  };
+}
+function curveProgressFromPrice(priceUsd, solUsd2) {
+  if (priceUsd === null || solUsd2 === null || priceUsd <= 0 || solUsd2 <= 0) return null;
+  const realSol = Math.sqrt(priceUsd / solUsd2 * 30 * 1073e6) - 30;
+  if (realSol < -1.5) return null;
+  return Math.min(100, Math.max(0, realSol) / 85 * 100);
+}
+function parseJupToken(x, solUsd2, now2 = Date.now()) {
+  const mint = asString(pick(x, ["id"]));
+  if (!mint || !BASE58_RE2.test(mint)) return null;
+  const launchpad = asString(pick(x, ["launchpad"]));
+  const graduated = pick(x, ["graduatedPool", "graduatedAt"]) !== void 0 ? true : launchpad !== null ? false : null;
+  const circ = asNumber(pick(x, ["circSupply"]));
+  const total = asNumber(pick(x, ["totalSupply"]));
+  const mayhem = launchpad === "pump.fun" && circ !== null && total !== null && circ > 0 && total / circ > 1.5;
+  const created = asString(pick(x, ["createdAt"])) ?? asString(pick(x, ["firstPool.createdAt"]));
+  const createdMs = created ? Date.parse(created) : NaN;
+  const audit = pick(x, ["audit"]);
+  const flag = (k) => {
+    const v = pick(audit, [k]);
+    return typeof v === "boolean" ? v : null;
+  };
+  const mintOff = flag("mintAuthorityDisabled");
+  const freezeOff = flag("freezeAuthorityDisabled");
+  const rawTop = pct(asNumber(pick(audit, ["topHoldersPercentage"])));
+  const share = circ !== null && total !== null && circ > 0 ? total / circ : 1;
+  const unmayhem = (v, botShare) => v === null ? null : mayhem ? Math.min(100, Math.max(0, v - botShare) * share) : v;
+  const top10Pct = unmayhem(rawTop, 50);
+  const rawDev = pct(asNumber(pick(audit, ["devBalancePercentage"])));
+  const devPct = rawDev !== null ? unmayhem(rawDev, 0) : rawTop !== null ? 0 : null;
+  const priceUsd = pos(asNumber(pick(x, ["usdPrice"])));
+  return {
+    mint,
+    symbol: asString(pick(x, ["symbol"])),
+    name: asString(pick(x, ["name"])),
+    decimals: asNumber(pick(x, ["decimals"])),
+    twitter: asString(pick(x, ["twitter"])),
+    telegram: asString(pick(x, ["telegram"])),
+    website: asString(pick(x, ["website"])),
+    dev: asString(pick(x, ["dev"])),
+    isToken2022: asString(pick(x, ["tokenProgram"])) === null ? null : pick(x, ["tokenProgram"]) === TOKEN_2022_PROGRAM,
+    launchpad,
+    graduated,
+    createdMs: Number.isFinite(createdMs) ? createdMs : null,
+    holderCount: pos(asNumber(pick(x, ["holderCount"]))),
+    priceUsd,
+    marketCapUsd: pos(asNumber(pick(x, ["mcap", "fdv"]))),
+    liquidityUsd: pos(asNumber(pick(x, ["liquidity"]))),
+    // Jupiter only ever sends the flag as true; a missing flag with an audit
+    // present means the authority is still there.
+    mintAuthorityActive: mintOff !== null ? !mintOff : pick(x, ["mintAuthority"]) !== void 0 ? true : null,
+    freezeAuthorityActive: freezeOff !== null ? !freezeOff : pick(x, ["freezeAuthority"]) !== void 0 ? true : null,
+    top10Pct,
+    devPct,
+    devLaunches: pos(asNumber(pick(audit, ["devMints"]))),
+    devGraduated: pick(audit, ["devMints"]) !== void 0 ? pos(asNumber(pick(audit, ["devMigrations"]))) ?? 0 : null,
+    suspicious: flag("isSus") === true,
+    mayhem,
+    organicScore: asNumber(pick(x, ["organicScore"])),
+    m5: parseStats(pick(x, ["stats5m"])),
+    h1: parseStats(pick(x, ["stats1h"])),
+    h6: parseStats(pick(x, ["stats6h"])),
+    h24: parseStats(pick(x, ["stats24h"])),
+    curveProgressPct: graduated === true ? 100 : launchpad === "pump.fun" && !mayhem ? curveProgressFromPrice(priceUsd, solUsd2) : null,
+    at: now2
+  };
+}
+var cache = /* @__PURE__ */ new Map();
+var TTL_MS = 45e3;
+var CACHE_MAX = 3e3;
+var solUsd = null;
+async function jupGet(path) {
+  for (const base of JUPITER.bases) {
+    const json = await fetchJson(base + path);
+    if (json !== null) return json;
+  }
+  return null;
+}
+function remember(list) {
+  if (!Array.isArray(list)) return [];
+  const sol = list.find((t) => pick(t, ["id"]) === SOL_MINT);
+  if (sol) solUsd = asNumber(pick(sol, ["usdPrice"])) ?? solUsd;
+  if (cache.size > CACHE_MAX) cache.clear();
+  const out = [];
+  for (const x of list) {
+    const j = parseJupToken(x, solUsd);
+    if (!j || j.mint === SOL_MINT) continue;
+    cache.set(j.mint, { j, at: j.at });
+    out.push(j);
+  }
+  return out;
+}
+async function primeJupTokens(mints, fresh = false) {
+  if (MOCK_MODE || !JUPITER.enabled) return;
+  const now2 = Date.now();
+  const need = [...new Set(mints)].filter((m) => {
+    if (!BASE58_RE2.test(m)) return false;
+    const hit = cache.get(m);
+    return fresh || !hit || now2 - hit.at > TTL_MS;
+  });
+  for (let i = 0; i < need.length; i += 99) {
+    const chunk = need.slice(i, i + 99);
+    const list = await jupGet(`/tokens/v2/search?query=${[SOL_MINT, ...chunk].join(",")}`);
+    if (!Array.isArray(list)) continue;
+    const got = new Set(remember(list).map((j) => j.mint));
+    for (const m of chunk) if (!got.has(m)) cache.set(m, { j: null, at: Date.now() });
+  }
+}
+function peekJupToken(mint) {
+  return cache.get(mint)?.j;
+}
+async function getJupToken(mint, fresh = false) {
+  await primeJupTokens([mint], fresh);
+  return cache.get(mint)?.j ?? null;
+}
+async function fetchJupRecent() {
+  if (MOCK_MODE || !JUPITER.enabled) return null;
+  if (solUsd === null) await primeJupTokens([], true).then(() => jupGet(`/tokens/v2/search?query=${SOL_MINT}`).then(remember));
+  const list = await jupGet("/tokens/v2/recent");
+  return Array.isArray(list) ? remember(list) : null;
+}
+async function fetchJupList(list) {
+  if (MOCK_MODE || !JUPITER.enabled) return [];
+  return remember(await jupGet(`/tokens/v2/${list}?limit=100`));
 }
 
 // lib/lpStatus.ts
@@ -1660,429 +1684,204 @@ function resolveLpStatus(i) {
   }
   return i.audit ?? "unknown";
 }
-function lpStatusFromLockedPct(pct) {
-  if (pct === null || !Number.isFinite(pct)) return null;
-  if (pct >= 90) return "locked";
-  if (pct <= 50) return "unlocked";
+function lpStatusFromLockedPct(pct2) {
+  if (pct2 === null || !Number.isFinite(pct2)) return null;
+  if (pct2 >= 90) return "locked";
+  if (pct2 <= 50) return "unlocked";
   return null;
 }
 
-// mock/fixtures.ts
-var now = () => Date.now();
-var FIXTURE_AVOID = {
-  identity: {
-    address: "RugKing111111111111111111111111111111111111",
-    symbol: "RUGKING",
-    name: "Rug King (mock)",
-    chain: "sol",
-    ageMinutes: 95,
-    logoUri: null
-  },
-  mint: {
-    mintAuthorityActive: true,
-    // +25
-    freezeAuthorityActive: true,
-    // +20
-    metadataMutable: false,
-    isToken2022: false,
-    transferFeeBps: null,
-    feeAuthorityActive: false,
-    permanentDelegateActive: false,
-    transferHookActive: false,
-    defaultAccountFrozen: false,
-    nonTransferable: false
-  },
-  holders: {
-    holderCount: 3100,
-    top5Pct: 68,
-    top10Pct: 72,
-    // +15
-    largestNonLpWalletPct: 18,
-    bundledLaunchPct: 10,
-    smartMoneyPct: null,
-    devHoldsPct: null
-  },
-  market: {
-    priceEur: 31e-5,
-    marketCapEur: 3e5,
-    liquidityEur: 6e4,
-    volume24hEur: 41e4,
-    lpStatus: "deployer_held",
-    // +20
-    sellSimulation: { ok: true, slippagePct: 12 },
-    priceChange1h: null,
-    priceChange6h: null,
-    priceChange24h: null,
-    buys1h: null,
-    sells1h: null
-  },
-  behavior: {
-    volumeSpikeFlatPrice: false,
-    manySmallBuysOneHugeSell: false,
-    mcapSpikeNoOrganicVolume: false,
-    deployerLinkedSelling: false,
-    abnormalEarlyVolume: false
-  },
-  deployer: { priorRugs: 0, fundingSource: "cex", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null },
-  socials: { website: null, twitter: null, telegram: null, verified: null },
-  // +10 no socials
-  smartMoney: { accumulating: false, exiting: false, walletCount: 0 },
-  launch: null,
-  // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
-  narratives: [],
-  sources: { gmgn: "mock", solana: "mock", pumpfun: "mock", rugcheck: "mock", deployer: "mock" },
-  fetchedAt: now()
-};
-var FIXTURE_WATCH = {
-  identity: {
-    address: "WifCat22222222222222222222222222222222222222",
-    symbol: "WIFCAT",
-    name: "Wif Cat (mock)",
-    chain: "sol",
-    ageMinutes: 22,
-    // +10 with abnormalEarlyVolume
-    logoUri: null
-  },
-  mint: {
-    mintAuthorityActive: false,
-    freezeAuthorityActive: false,
-    metadataMutable: true,
-    // +5
-    isToken2022: false,
-    transferFeeBps: null,
-    feeAuthorityActive: false,
-    permanentDelegateActive: false,
-    transferHookActive: false,
-    defaultAccountFrozen: false,
-    nonTransferable: false
-  },
-  holders: {
-    holderCount: 5400,
-    top5Pct: 58,
-    top10Pct: 65,
-    // +15
-    largestNonLpWalletPct: 11,
-    bundledLaunchPct: 9,
-    smartMoneyPct: null,
-    devHoldsPct: null
-  },
-  market: {
-    priceEur: 14e-4,
-    marketCapEur: 72e4,
-    // +10 with thin liquidity below
-    liquidityEur: 38e3,
-    volume24hEur: 95e4,
-    lpStatus: "burned",
-    sellSimulation: { ok: true, slippagePct: 6 },
-    priceChange1h: null,
-    priceChange6h: null,
-    priceChange24h: null,
-    buys1h: null,
-    sells1h: null
-  },
-  behavior: {
-    volumeSpikeFlatPrice: false,
-    manySmallBuysOneHugeSell: false,
-    mcapSpikeNoOrganicVolume: false,
-    deployerLinkedSelling: false,
-    abnormalEarlyVolume: true
-  },
-  deployer: { priorRugs: 0, fundingSource: "cex", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null },
-  socials: { website: "https://wifcat.example", twitter: "https://x.com/wifcat", telegram: null, verified: false },
-  // +5
-  smartMoney: { accumulating: false, exiting: false, walletCount: 0 },
-  launch: null,
-  // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
-  narratives: [],
-  sources: { gmgn: "mock", solana: "mock", pumpfun: "mock", rugcheck: "mock", deployer: "mock" },
-  fetchedAt: now()
-};
-var FIXTURE_NEUTRAL = {
-  identity: {
-    address: "Quokka33333333333333333333333333333333333333",
-    symbol: "QUOKKA",
-    name: "Quokka (mock)",
-    chain: "sol",
-    ageMinutes: 4320,
-    // 3 days
-    logoUri: null
-  },
-  mint: {
-    mintAuthorityActive: false,
-    freezeAuthorityActive: false,
-    metadataMutable: false,
-    isToken2022: false,
-    transferFeeBps: null,
-    feeAuthorityActive: false,
-    permanentDelegateActive: false,
-    transferHookActive: false,
-    defaultAccountFrozen: false,
-    nonTransferable: false
-  },
-  holders: {
-    holderCount: 18200,
-    top5Pct: 15,
-    top10Pct: 24,
-    largestNonLpWalletPct: 4.5,
-    bundledLaunchPct: 2,
-    smartMoneyPct: null,
-    devHoldsPct: null
-  },
-  market: {
-    priceEur: 0.021,
-    marketCapEur: 19e5,
-    liquidityEur: 26e4,
-    volume24hEur: 78e4,
-    lpStatus: "burned",
-    sellSimulation: { ok: true, slippagePct: 2 },
-    priceChange1h: null,
-    priceChange6h: null,
-    priceChange24h: null,
-    buys1h: null,
-    sells1h: null
-  },
-  behavior: {
-    volumeSpikeFlatPrice: false,
-    manySmallBuysOneHugeSell: false,
-    mcapSpikeNoOrganicVolume: false,
-    deployerLinkedSelling: false,
-    abnormalEarlyVolume: false
-  },
-  deployer: { priorRugs: 0, fundingSource: "cex", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null },
-  socials: {
-    website: "https://quokka.example",
-    twitter: "https://x.com/quokka",
-    telegram: "https://t.me/quokka",
-    verified: true
-    // -5
-  },
-  smartMoney: { accumulating: true, exiting: false, walletCount: 6 },
-  // -10 (strong)
-  launch: null,
-  // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
-  narratives: [],
-  sources: { gmgn: "mock", solana: "mock", pumpfun: "mock", rugcheck: "mock", deployer: "mock" },
-  fetchedAt: now()
-};
-var ALL_FIXTURES = [FIXTURE_AVOID, FIXTURE_WATCH, FIXTURE_NEUTRAL];
-function fixtureForAddress(address) {
-  const exact = ALL_FIXTURES.find((f) => f.identity.address === address);
-  const base = exact ?? ALL_FIXTURES[simpleHash(address) % ALL_FIXTURES.length];
-  return {
-    ...base,
-    identity: { ...base.identity, address },
-    fetchedAt: Date.now()
-  };
-}
-function simpleHash(s) {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) {
-    h = h * 31 + s.charCodeAt(i) >>> 0;
+// lib/narratives.ts
+function matchNarratives(name, symbol, table = TRENDING_NARRATIVES) {
+  const haystack = `${name ?? ""} ${symbol ?? ""}`.toLowerCase();
+  if (haystack.trim() === "") return [];
+  const out = [];
+  for (const [narrative, keywords] of Object.entries(table)) {
+    if (keywords.some((kw) => haystack.includes(kw.toLowerCase()))) out.push(narrative);
   }
-  return h;
+  return out;
 }
 
-// lib/pumpfunClient.ts
-var TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-async function fetchPumpfunData(address, fresh = false) {
-  if (MOCK_MODE) {
-    const f = fixtureForAddress(address);
-    return {
-      status: "mock",
-      symbol: f.identity.symbol,
-      name: f.identity.name,
-      ageMinutes: f.identity.ageMinutes,
-      marketCapEur: f.market?.marketCapEur ?? null,
-      priceEur: f.market?.priceEur ?? null,
-      bondingCurveComplete: true,
-      isBanned: false,
-      isToken2022: f.mint?.isToken2022 ?? null,
-      creator: null,
-      socials: f.socials,
-      replyCount: null,
-      bondingCurveAccounts: [],
-      curveProgressPct: null,
-      athRatio: null,
-      kingOfTheHill: null
+// lib/merge.ts
+function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote, now: now2 = Date.now() }) {
+  const isToken2022 = solana.mint?.isToken2022 ?? audit.mint?.isToken2022 ?? jup?.isToken2022 ?? null;
+  let mint = solana.mint ?? audit.mint;
+  if (mint) {
+    mint = {
+      ...mint,
+      metadataMutable: mint.metadataMutable ?? audit.mint?.metadataMutable ?? null,
+      transferFeeBps: mint.transferFeeBps ?? gmgn.taxBps,
+      feeAuthorityActive: mint.feeAuthorityActive ?? gmgn.feeAuthorityActive
     };
-  }
-  if (!PUMPFUN.enabled) return { ...EMPTY, status: "disabled" };
-  const hit = coinCache.get(address);
-  if (!fresh && hit && Date.now() - hit.at < COIN_TTL_MS) return hit.d;
-  const url = `${PUMPFUN.baseUrl}${PUMPFUN.coinEndpoint.replace("{address}", address)}`;
-  const json = await fetchJson(url);
-  if (json === null) return { ...EMPTY, status: "unavailable" };
-  const d = parseCoin(json);
-  cacheCoin(address, d);
-  return d;
-}
-var coinCache = /* @__PURE__ */ new Map();
-var COIN_TTL_MS = 45e3;
-function cacheCoin(mint, d) {
-  if (coinCache.size > 800) coinCache.clear();
-  coinCache.set(mint, { d, at: Date.now() });
-}
-function parseCoin(json) {
-  const createdMs = asNumber(pick(json, ["created_timestamp"]));
-  const tokenProgram = asString(pick(json, ["token_program"]));
-  const website = asString(pick(json, ["website"]));
-  const twitter = asString(pick(json, ["twitter"]));
-  const telegram = asString(pick(json, ["telegram"]));
-  return {
-    status: "ok",
-    symbol: asString(pick(json, ["symbol"])),
-    name: asString(pick(json, ["name"])),
-    ageMinutes: createdMs !== null ? Math.max(0, (Date.now() - createdMs) / 6e4) : null,
-    // USD ONLY: pump.fun's `market_cap` is denominated in SOL — using it as USD
-    // was showing ~$30–70 for real coins. `usd_market_cap` is the dollar value.
-    marketCapEur: usdToEur(asNumber(pick(json, ["usd_market_cap", "market_cap_usd"]))),
-    priceEur: derivePriceEur(
-      asNumber(pick(json, ["usd_market_cap", "market_cap_usd"])),
-      asNumber(pick(json, ["total_supply"]))
-    ),
-    bondingCurveComplete: asBoolLoose(pick(json, ["complete"])),
-    isBanned: asBoolLoose(pick(json, ["is_banned"])),
-    isToken2022: tokenProgram !== null ? tokenProgram === TOKEN_2022_PROGRAM : null,
-    creator: asString(pick(json, ["creator"])),
-    // The coin object DID load, so absent links are KNOWLEDGE ("has no
-    // socials"), not a data gap — return the object with nulls, never null.
-    socials: { website, twitter, telegram, verified: null },
-    replyCount: asNumber(pick(json, ["reply_count"])),
-    bondingCurveAccounts: [
-      asString(pick(json, ["bonding_curve"])),
-      asString(pick(json, ["associated_bonding_curve"])),
-      asString(pick(json, ["pool_address"]))
-    ].filter((s) => s !== null),
-    curveProgressPct: curveProgress(asBoolLoose(pick(json, ["complete"])), asNumber(pick(json, ["real_sol_reserves"]))),
-    athRatio: athRatio(asNumber(pick(json, ["market_cap"])), asNumber(pick(json, ["ath_market_cap"]))),
-    // Present-but-null = never reached it; key missing entirely = unknown.
-    kingOfTheHill: typeof json === "object" && json !== null && "king_of_the_hill_timestamp" in json ? pick(json, ["king_of_the_hill_timestamp"]) != null : null
-  };
-}
-function curveProgress(complete, realSolLamports) {
-  if (complete === true) return 100;
-  if (realSolLamports === null || realSolLamports < 0) return null;
-  const sol = realSolLamports / 1e9;
-  if (sol > 120) return null;
-  return Math.min(100, sol / 85 * 100);
-}
-function athRatio(mcap, athMcap) {
-  if (mcap === null || athMcap === null || athMcap <= 0 || mcap <= 0) return null;
-  const r = mcap / athMcap;
-  return r > 1.05 ? null : Math.min(1, r);
-}
-var BASE58_RE2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-async function fetchPumpfunNewCoins(limit, offset = 0) {
-  if (MOCK_MODE || !PUMPFUN.enabled) return [];
-  const path = PUMPFUN.listEndpoint.replace("{offset}", String(offset)).replace("{limit}", String(limit));
-  const json = await fetchJson(`${PUMPFUN.baseUrl}${path}`);
-  const arr = Array.isArray(json) ? json : Array.isArray(json?.coins) ? json.coins : [];
-  const out = [];
-  for (const c of arr) {
-    const mint = asString(pick(c, ["mint", "address", "coin_mint"]));
-    if (!mint || !BASE58_RE2.test(mint)) continue;
-    out.push({
-      mint,
-      symbol: asString(pick(c, ["symbol"])),
-      name: asString(pick(c, ["name"])),
-      createdMs: asNumber(pick(c, ["created_timestamp"]))
-    });
-    if (pick(c, ["creator"]) !== void 0 && pick(c, ["bonding_curve"]) !== void 0 && pick(c, ["complete"]) !== void 0) {
-      cacheCoin(mint, parseCoin(c));
+  } else {
+    const mintAuth = jup?.mintAuthorityActive ?? (gmgn.mintRenounced === null ? null : !gmgn.mintRenounced);
+    const freezeAuth = jup?.freezeAuthorityActive ?? (gmgn.freezeRenounced !== null ? !gmgn.freezeRenounced : gmgn.isBlacklist === true ? true : null);
+    if (mintAuth !== null || freezeAuth !== null || gmgn.taxBps !== null) {
+      const trap = isToken2022 === false ? false : null;
+      mint = {
+        mintAuthorityActive: mintAuth,
+        freezeAuthorityActive: freezeAuth,
+        metadataMutable: null,
+        isToken2022,
+        transferFeeBps: gmgn.taxBps,
+        feeAuthorityActive: gmgn.feeAuthorityActive,
+        permanentDelegateActive: trap,
+        transferHookActive: trap,
+        defaultAccountFrozen: trap,
+        nonTransferable: trap
+      };
     }
   }
-  return out;
+  const sh = solana.holders;
+  const ah = audit.holders;
+  const k = jup?.mayhem ? 2 : 1;
+  const scaled = (v) => v == null ? null : Math.min(100, v * k);
+  const devSeen = [sh?.devHoldsPct, scaled(ah?.devHoldsPct), jup?.devPct].filter((v) => v != null);
+  const holders = sh || ah || jup?.holderCount != null || jup?.top10Pct != null || gmgn.top10Pct !== null || gmgn.holderCount !== null ? {
+    holderCount: jup?.holderCount ?? gmgn.holderCount ?? ah?.holderCount ?? null,
+    top5Pct: sh?.top5Pct ?? scaled(ah?.top5Pct),
+    top10Pct: sh?.top10Pct ?? scaled(ah?.top10Pct) ?? jup?.top10Pct ?? gmgn.top10Pct,
+    largestNonLpWalletPct: sh?.largestNonLpWalletPct ?? scaled(ah?.largestNonLpWalletPct),
+    bundledLaunchPct: sh?.bundledLaunchPct ?? ah?.bundledLaunchPct ?? gmgn.sniperHoldPct,
+    smartMoneyPct: sh?.smartMoneyPct ?? null,
+    devHoldsPct: devSeen.length ? Math.max(...devSeen) : null
+  } : null;
+  const onCurve = jup?.graduated === false || jup?.graduated == null && onLaunchCurve(null, dex?.dexId ?? null);
+  const pumpGraduated = jup?.launchpad === "pump.fun" ? jup.graduated : jup?.graduated === false ? false : null;
+  const lpStatus = resolveLpStatus({
+    gmgn: gmgn.lpStatus,
+    pumpGraduated,
+    // On light scans there is no DexScreener lookup; a graduated pump.fun coin
+    // with real liquidity trades in its PumpSwap migration pool.
+    deepestDexId: dex?.dexId ?? (pumpGraduated === true && (jup?.liquidityUsd ?? 0) >= 3e3 ? "pumpswap" : null),
+    audit: audit.lpStatus
+  });
+  const sellSimulation = gmgn.isHoneypot === true ? { ok: false, slippagePct: gmgn.sellSlippagePct } : gmgn.sellSlippagePct !== null ? { ok: true, slippagePct: gmgn.sellSlippagePct } : sellQuote !== null ? { ok: true, slippagePct: sellQuote.priceImpactPct } : gmgn.isHoneypot === false ? { ok: true, slippagePct: null } : null;
+  const hasMarket = jup?.marketCapUsd != null || dex !== null || gmgn.marketCapEur !== null || gmgn.liquidityEur !== null || lpStatus !== "unknown";
+  const market = hasMarket ? {
+    priceEur: jup?.priceUsd ?? dex?.priceUsd ?? gmgn.priceEur ?? null,
+    marketCapEur: jup?.marketCapUsd ?? dex?.marketCapUsd ?? gmgn.marketCapEur ?? null,
+    // On a bonding curve there is no pool to pull, and the curve's small
+    // balance must not read as "liquidity pulled — already rugged".
+    liquidityEur: onCurve ? null : jup?.liquidityUsd ?? dex?.liquidityUsd ?? gmgn.liquidityEur ?? null,
+    volume24hEur: jup?.h24.volumeUsd ?? dex?.volume24hUsd ?? gmgn.volume24hEur ?? null,
+    lpStatus,
+    sellSimulation,
+    priceChange1h: jup?.h1.priceChange ?? dex?.priceChange1h ?? null,
+    priceChange6h: jup?.h6.priceChange ?? dex?.priceChange6h ?? null,
+    priceChange24h: jup?.h24.priceChange ?? dex?.priceChange24h ?? null,
+    buys1h: jup?.h1.buys ?? dex?.buys1h ?? null,
+    sells1h: jup?.h1.sells ?? dex?.sells1h ?? null
+  } : null;
+  const vol24 = jup?.h24.volumeUsd ?? null;
+  const activity = jup ? {
+    holderChange1h: jup.h1.holderChange,
+    holderChange24h: jup.h24.holderChange,
+    organicBuyers1h: jup.h1.organicBuyers ?? (jup.h1.traders !== null ? 0 : null),
+    organicBuyers24h: jup.h24.organicBuyers ?? (jup.h24.traders !== null ? 0 : null),
+    traders1h: jup.h1.traders,
+    traders24h: jup.h24.traders,
+    netBuyers1h: jup.h1.netBuyers,
+    organicShare24h: vol24 !== null && vol24 > 0 ? (jup.h24.organicVolumeUsd ?? 0) / vol24 : null,
+    organicScore: jup.organicScore
+  } : null;
+  const deployer = (() => {
+    if (!jup || jup.devLaunches === null) return null;
+    const prior = Math.max(0, jup.devLaunches - 1);
+    const grads = Math.min(prior, Math.max(0, (jup.devGraduated ?? 0) - (jup.graduated === true ? 1 : 0)));
+    return {
+      priorRugs: null,
+      // launch records alone never prove a rug
+      fundingSource: "unknown",
+      priorLaunches: prior,
+      priorDeadLaunches: prior - grads,
+      graduatedLaunches: grads
+    };
+  })();
+  const socials = jup || gmgn.socials || dex ? {
+    website: gmgn.socials?.website ?? jup?.website ?? dex?.website ?? null,
+    twitter: gmgn.socials?.twitter ?? jup?.twitter ?? dex?.twitter ?? null,
+    telegram: gmgn.socials?.telegram ?? jup?.telegram ?? dex?.telegram ?? null,
+    verified: gmgn.socials?.verified ?? null
+  } : null;
+  const symbol = jup?.symbol ?? gmgn.symbol ?? dex?.symbol ?? null;
+  const name = jup?.name ?? gmgn.name ?? dex?.name ?? null;
+  const born = [jup?.createdMs, dex?.pairCreatedMs].filter((v) => v != null && v > 0 && v <= now2 + 6e4);
+  const ageMinutes = born.length ? Math.max(0, (now2 - Math.min(...born)) / 6e4) : gmgn.ageMinutes;
+  return {
+    identity: { address, symbol, name, chain: "sol", ageMinutes, logoUri: null },
+    narratives: matchNarratives(name, symbol),
+    mint,
+    holders,
+    market,
+    behavior: gmgn.behavior,
+    deployer,
+    socials,
+    smartMoney: gmgn.smartMoney,
+    activity,
+    suspicious: jup?.suspicious ?? false,
+    audit: audit.status === "ok" ? { rugged: audit.rugged, flags: audit.externalFlags.slice(0, 8) } : null,
+    launch: jup?.launchpad || onCurve ? {
+      platform: jup?.launchpad ?? dex?.dexId ?? null,
+      bondingCurveComplete: jup?.graduated ?? !onCurve,
+      bannedOnPlatform: null,
+      curveProgressPct: jup?.curveProgressPct ?? null,
+      mayhem: jup?.mayhem ?? false
+    } : null,
+    sources: {
+      gmgn: gmgn.status,
+      solana: solana.status,
+      launches: jup ? "ok" : "unavailable",
+      rugcheck: audit.status,
+      deployer: deployer ? "ok" : "unavailable"
+    },
+    fetchedAt: now2
+  };
 }
-async function fetchCreatorCoins(creator) {
-  if (MOCK_MODE || !PUMPFUN.enabled) return null;
-  const path = PUMPFUN.creatorCoinsEndpoint.replace("{creator}", creator);
-  const json = await fetchJson(`${PUMPFUN.baseUrl}${path}`);
-  const arr = Array.isArray(json) ? json : Array.isArray(json?.coins) ? json.coins : null;
-  if (!arr) return null;
-  const out = [];
-  for (const c of arr) {
-    const mint = asString(pick(c, ["mint", "address"]));
-    if (!mint) continue;
-    out.push({
-      mint,
-      createdMs: asNumber(pick(c, ["created_timestamp"])),
-      usdMarketCap: asNumber(pick(c, ["usd_market_cap", "market_cap"])),
-      complete: asBoolLoose(pick(c, ["complete"]))
-    });
+
+// lib/nursery.ts
+function recheckEveryMs(ageMin, t = NURSERY) {
+  for (const [maxAge, every] of t.schedule) if (ageMin < maxAge) return every * 6e4;
+  return t.schedule[t.schedule.length - 1][1] * 6e4;
+}
+function plant(n, j, now2, t = NURSERY) {
+  const born = j.createdMs ?? now2;
+  if (now2 - born > t.maxAgeMinutes * 6e4) return;
+  const prev = n.get(j.mint);
+  const cap = j.marketCapUsd ?? 0;
+  n.set(j.mint, { mint: j.mint, t: prev?.t ?? born, at: j.at, peak: Math.max(prev?.peak ?? 0, cap), j });
+}
+function due(n, now2, max) {
+  return [...n.values()].map((s) => ({ s, late: now2 - s.at - recheckEveryMs((now2 - s.t) / 6e4) })).filter((x) => x.late >= 0).sort((a, b) => b.late - a.late).slice(0, max).map((x) => x.s.mint);
+}
+function whyDrop(s, now2, t = NURSERY) {
+  const age = (now2 - s.t) / 6e4;
+  if (age > t.maxAgeMinutes) return "aged out";
+  const measuredAt = (s.at - s.t) / 6e4;
+  const holders = s.j.holderCount ?? 0;
+  for (const [atAge, minHolders] of t.minHolders) {
+    if (measuredAt >= atAge && holders < minHolders) return `only ${holders} holders after ${Math.round(measuredAt)} min`;
   }
-  return out;
-}
-var usdToEur = (v) => v === null ? null : v * EUR_PER_USD;
-function derivePriceEur(usdMarketCap, totalSupplyRaw) {
-  if (usdMarketCap === null || totalSupplyRaw === null || totalSupplyRaw <= 0) return null;
-  const tokens = totalSupplyRaw > 1e12 ? totalSupplyRaw / 1e6 : totalSupplyRaw;
-  if (tokens <= 0) return null;
-  return usdMarketCap / tokens * EUR_PER_USD;
-}
-function asBoolLoose(v) {
-  if (typeof v === "boolean") return v;
-  if (v === 1 || v === "1") return true;
-  if (v === 0 || v === "0") return false;
+  if (measuredAt >= 5 && s.peak > 0 && (s.j.marketCapUsd ?? 0) < s.peak * t.minPeakShare) return "collapsed from its peak";
   return null;
 }
-var EMPTY = {
-  status: "unavailable",
-  symbol: null,
-  name: null,
-  ageMinutes: null,
-  marketCapEur: null,
-  priceEur: null,
-  bondingCurveComplete: null,
-  isBanned: null,
-  isToken2022: null,
-  creator: null,
-  socials: null,
-  replyCount: null,
-  bondingCurveAccounts: [],
-  curveProgressPct: null,
-  athRatio: null,
-  kingOfTheHill: null
-};
-
-// lib/deployerClient.ts
-var nullDeployerAdapter = {
-  async fetchDeployerHistory() {
-    return {
-      status: "disabled",
-      deployer: {
-        priorRugs: null,
-        fundingSource: "unknown",
-        priorLaunches: null,
-        priorDeadLaunches: null,
-        graduatedLaunches: null
-      }
-    };
+function prune(n, now2, t = NURSERY) {
+  let gone = 0;
+  for (const s of [...n.values()]) {
+    if (whyDrop(s, now2, t) !== null) {
+      n.delete(s.mint);
+      gone++;
+    }
   }
-};
-var pumpfunDeployerAdapter = {
-  async fetchDeployerHistory(tokenAddress, creatorAddress) {
-    if (!creatorAddress) return nullDeployerAdapter.fetchDeployerHistory(tokenAddress, creatorAddress);
-    const coins = await fetchCreatorCoins(creatorAddress);
-    if (coins === null) return nullDeployerAdapter.fetchDeployerHistory(tokenAddress, creatorAddress);
-    const dayAgo = Date.now() - 24 * 60 * 6e4;
-    const prior = coins.filter((c) => c.mint !== tokenAddress);
-    const dead = prior.filter(
-      (c) => c.complete === false && (c.usdMarketCap ?? 0) < 1e4 && c.createdMs !== null && c.createdMs < dayAgo
-    );
-    const graduated = prior.filter((c) => c.complete === true);
-    return {
-      status: "ok",
-      deployer: {
-        priorRugs: null,
-        // we never claim "rug" from launch records alone
-        fundingSource: "unknown",
-        priorLaunches: prior.length,
-        priorDeadLaunches: dead.length,
-        graduatedLaunches: graduated.length
-      }
-    };
+  if (n.size > t.maxSize) {
+    const grown = [...n.values()].filter((s) => now2 - s.t > 3 * 6e4).sort((a, b) => (a.j.holderCount ?? 0) - (b.j.holderCount ?? 0));
+    for (const s of grown.slice(0, n.size - t.maxSize)) {
+      n.delete(s.mint);
+      gone++;
+    }
   }
-};
+  return gone;
+}
 
 // lib/dexscreenerClient.ts
 var BASE58_RE3 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -2104,6 +1903,11 @@ async function fetchPairBaseTokens(pairAddresses) {
   }
   return out;
 }
+function linkOf(list, type) {
+  if (!Array.isArray(list)) return null;
+  const hit = type === null ? list[0] : list.find((x) => asString(pick(x, ["type"])) === type);
+  return asString(pick(hit, ["url"]));
+}
 function toMarket(best) {
   return {
     priceUsd: asNumber(pick(best, ["priceUsd"])),
@@ -2120,7 +1924,10 @@ function toMarket(best) {
     name: asString(pick(best, ["baseToken.name"])),
     pairCreatedMs: asNumber(pick(best, ["pairCreatedAt"])),
     pairAddress: asString(pick(best, ["pairAddress"])),
-    dexId: asString(pick(best, ["dexId"]))
+    dexId: asString(pick(best, ["dexId"])),
+    website: linkOf(pick(best, ["info.websites"]), null),
+    twitter: linkOf(pick(best, ["info.socials"]), "twitter"),
+    telegram: linkOf(pick(best, ["info.socials"]), "telegram")
   };
 }
 function deepestByMint(pairs) {
@@ -2144,34 +1951,6 @@ var MARKET_CACHE_MAX = 600;
 function cacheMarket(mint, m) {
   if (marketCache.size > MARKET_CACHE_MAX) marketCache.clear();
   marketCache.set(mint, { m, at: Date.now() });
-}
-async function primeDexscreenerTokens(mints) {
-  if (MOCK_MODE || !DEXSCREENER.enabled) return;
-  const now2 = Date.now();
-  const need = [
-    ...new Set(
-      mints.filter((m) => {
-        if (!BASE58_RE3.test(m)) return false;
-        const hit = marketCache.get(m);
-        return !hit || now2 - hit.at > MARKET_TTL_MS;
-      })
-    )
-  ];
-  for (let i = 0; i < need.length; i += 30) {
-    const chunk = need.slice(i, i + 30);
-    const json = await fetchJson(`https://api.dexscreener.com/latest/dex/tokens/${chunk.join(",")}`);
-    if (json === null) continue;
-    const pairs = json.pairs;
-    const best = deepestByMint(Array.isArray(pairs) ? pairs : []);
-    for (const mint of chunk) {
-      const p = best.get(mint);
-      cacheMarket(mint, p ? toMarket(p) : null);
-    }
-  }
-}
-function peekDexscreenerToken(mint) {
-  const hit = marketCache.get(mint);
-  return hit && Date.now() - hit.at < MARKET_TTL_MS ? hit.m : void 0;
 }
 async function fetchDexscreenerToken(mint, fresh = false) {
   const r = await lookupDexscreenerToken(mint, fresh);
@@ -2260,6 +2039,12 @@ function gemBackgroundCheck(a, risk, quality) {
     }
   }
   if (a.market?.sellSimulation?.ok === false) blockers.push("Simulated sell FAILS \u2014 honeypot.");
+  if (a.suspicious === true) blockers.push("Flagged as suspicious by Jupiter.");
+  if (a.audit?.rugged === true) blockers.push("Marked as RUGGED by RugCheck.");
+  if (a.launch?.mayhem === true) blockers.push("Mayhem mode is running \u2014 the platform's bot is moving the price.");
+  if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push("Dev is a serial launcher of coins that never graduate.");
+  const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
+  if (flow.verdict === "fake") blockers.push(flow.note);
   if (GEM_CRITERIA.requireGraduated && a.launch?.bondingCurveComplete === false) {
     blockers.push("Still on the bonding curve \u2014 dev/insiders can dump at any moment.");
   }
@@ -2274,7 +2059,7 @@ function gemBackgroundCheck(a, risk, quality) {
     blockers.push(`A single wallet holds ${largest.toFixed(1)}% (max ${GEM_CRITERIA.maxLargestWalletPct}% for gem grade).`);
   }
   const dev = a.holders?.devHoldsPct ?? null;
-  if (a.launch?.platform === "pumpfun" && dev === null) {
+  if (a.launch != null && dev === null) {
     blockers.push("Dev wallet holdings not verified yet \u2014 cannot clear it as gem grade.");
   } else if (dev !== null && dev > GEM_CRITERIA.maxLargestWalletPct) {
     blockers.push(`Dev wallet holds ${dev.toFixed(1)}% (max ${GEM_CRITERIA.maxLargestWalletPct}% for gem grade).`);
@@ -2285,22 +2070,25 @@ function gemBackgroundCheck(a, risk, quality) {
   } else if (live.state === "DUMPING") {
     blockers.push(`Dumping right now: ${live.reasons[0] ?? "price falling hard."}`);
   }
-  if (a.deployer === null || a.deployer.priorLaunches === null && a.launch?.platform === "pumpfun") {
+  if (a.deployer === null || a.deployer.priorLaunches === null && a.launch != null) {
     blockers.push("Creator's launch history not checked yet.");
   }
   return { gem: blockers.length === 0, blockers };
 }
 
 // lib/jupiterClient.ts
-var SOL_MINT = "So11111111111111111111111111111111111111112";
+var SOL_MINT2 = "So11111111111111111111111111111111111111112";
 async function fetchSellQuote(mint, priceUsd, decimals, sizeUsd) {
   if (MOCK_MODE || !JUPITER.enabled) return null;
   if (priceUsd === null || !(priceUsd > 0) || decimals === null || decimals < 0 || decimals > 18) return null;
   const raw = rawAmountFor(sizeUsd, priceUsd, decimals);
   if (raw === null) return null;
-  const url = `${JUPITER.quoteUrl}?inputMint=${mint}&outputMint=${SOL_MINT}&amount=${raw}&slippageBps=${JUPITER.slippageBps}&swapMode=ExactIn`;
-  const json = await fetchJson(url);
-  return parseSellQuote(json, sizeUsd);
+  const query = `/swap/v1/quote?inputMint=${mint}&outputMint=${SOL_MINT2}&amount=${raw}&slippageBps=${JUPITER.slippageBps}&swapMode=ExactIn`;
+  for (const base of JUPITER.bases) {
+    const q = parseSellQuote(await fetchJson(base + query), sizeUsd);
+    if (q) return q;
+  }
+  return null;
 }
 function rawAmountFor(sizeUsd, priceUsd, decimals) {
   const tokens = sizeUsd / priceUsd;
@@ -2383,39 +2171,236 @@ function gradeLabel(grade) {
   return "AVOID";
 }
 
-// lib/narratives.ts
-function matchNarratives(name, symbol, table = TRENDING_NARRATIVES) {
-  const haystack = `${name ?? ""} ${symbol ?? ""}`.toLowerCase();
-  if (haystack.trim() === "") return [];
-  const out = [];
-  for (const [narrative, keywords] of Object.entries(table)) {
-    if (keywords.some((kw) => haystack.includes(kw.toLowerCase()))) out.push(narrative);
+// mock/fixtures.ts
+var now = () => Date.now();
+var FIXTURE_AVOID = {
+  identity: {
+    address: "RugKing111111111111111111111111111111111111",
+    symbol: "RUGKING",
+    name: "Rug King (mock)",
+    chain: "sol",
+    ageMinutes: 95,
+    logoUri: null
+  },
+  mint: {
+    mintAuthorityActive: true,
+    // +25
+    freezeAuthorityActive: true,
+    // +20
+    metadataMutable: false,
+    isToken2022: false,
+    transferFeeBps: null,
+    feeAuthorityActive: false,
+    permanentDelegateActive: false,
+    transferHookActive: false,
+    defaultAccountFrozen: false,
+    nonTransferable: false
+  },
+  holders: {
+    holderCount: 3100,
+    top5Pct: 68,
+    top10Pct: 72,
+    // +15
+    largestNonLpWalletPct: 18,
+    bundledLaunchPct: 10,
+    smartMoneyPct: null,
+    devHoldsPct: null
+  },
+  market: {
+    priceEur: 31e-5,
+    marketCapEur: 3e5,
+    liquidityEur: 6e4,
+    volume24hEur: 41e4,
+    lpStatus: "deployer_held",
+    // +20
+    sellSimulation: { ok: true, slippagePct: 12 },
+    priceChange1h: null,
+    priceChange6h: null,
+    priceChange24h: null,
+    buys1h: null,
+    sells1h: null
+  },
+  behavior: {
+    volumeSpikeFlatPrice: false,
+    manySmallBuysOneHugeSell: false,
+    mcapSpikeNoOrganicVolume: false,
+    deployerLinkedSelling: false,
+    abnormalEarlyVolume: false
+  },
+  deployer: { priorRugs: 0, fundingSource: "cex", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null },
+  socials: { website: null, twitter: null, telegram: null, verified: null },
+  // +10 no socials
+  smartMoney: { accumulating: false, exiting: false, walletCount: 0 },
+  launch: null,
+  // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
+  narratives: [],
+  sources: { gmgn: "mock", solana: "mock", launches: "mock", rugcheck: "mock", deployer: "mock" },
+  fetchedAt: now()
+};
+var FIXTURE_WATCH = {
+  identity: {
+    address: "WifCat22222222222222222222222222222222222222",
+    symbol: "WIFCAT",
+    name: "Wif Cat (mock)",
+    chain: "sol",
+    ageMinutes: 22,
+    // +10 with abnormalEarlyVolume
+    logoUri: null
+  },
+  mint: {
+    mintAuthorityActive: false,
+    freezeAuthorityActive: false,
+    metadataMutable: true,
+    // +5
+    isToken2022: false,
+    transferFeeBps: null,
+    feeAuthorityActive: false,
+    permanentDelegateActive: false,
+    transferHookActive: false,
+    defaultAccountFrozen: false,
+    nonTransferable: false
+  },
+  holders: {
+    holderCount: 5400,
+    top5Pct: 58,
+    top10Pct: 65,
+    // +15
+    largestNonLpWalletPct: 11,
+    bundledLaunchPct: 9,
+    smartMoneyPct: null,
+    devHoldsPct: null
+  },
+  market: {
+    priceEur: 14e-4,
+    marketCapEur: 17e5,
+    // +10 with thin liquidity below
+    liquidityEur: 38e3,
+    volume24hEur: 95e4,
+    lpStatus: "burned",
+    sellSimulation: { ok: true, slippagePct: 6 },
+    priceChange1h: null,
+    priceChange6h: null,
+    priceChange24h: null,
+    buys1h: null,
+    sells1h: null
+  },
+  behavior: {
+    volumeSpikeFlatPrice: false,
+    manySmallBuysOneHugeSell: false,
+    mcapSpikeNoOrganicVolume: false,
+    deployerLinkedSelling: false,
+    abnormalEarlyVolume: true
+  },
+  deployer: { priorRugs: 0, fundingSource: "cex", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null },
+  socials: { website: "https://wifcat.example", twitter: "https://x.com/wifcat", telegram: null, verified: false },
+  // +5
+  smartMoney: { accumulating: false, exiting: false, walletCount: 0 },
+  launch: null,
+  // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
+  narratives: [],
+  sources: { gmgn: "mock", solana: "mock", launches: "mock", rugcheck: "mock", deployer: "mock" },
+  fetchedAt: now()
+};
+var FIXTURE_NEUTRAL = {
+  identity: {
+    address: "Quokka33333333333333333333333333333333333333",
+    symbol: "QUOKKA",
+    name: "Quokka (mock)",
+    chain: "sol",
+    ageMinutes: 4320,
+    // 3 days
+    logoUri: null
+  },
+  mint: {
+    mintAuthorityActive: false,
+    freezeAuthorityActive: false,
+    metadataMutable: false,
+    isToken2022: false,
+    transferFeeBps: null,
+    feeAuthorityActive: false,
+    permanentDelegateActive: false,
+    transferHookActive: false,
+    defaultAccountFrozen: false,
+    nonTransferable: false
+  },
+  holders: {
+    holderCount: 18200,
+    top5Pct: 15,
+    top10Pct: 24,
+    largestNonLpWalletPct: 4.5,
+    bundledLaunchPct: 2,
+    smartMoneyPct: null,
+    devHoldsPct: null
+  },
+  market: {
+    priceEur: 0.021,
+    marketCapEur: 19e5,
+    liquidityEur: 26e4,
+    volume24hEur: 78e4,
+    lpStatus: "burned",
+    sellSimulation: { ok: true, slippagePct: 2 },
+    priceChange1h: null,
+    priceChange6h: null,
+    priceChange24h: null,
+    buys1h: null,
+    sells1h: null
+  },
+  behavior: {
+    volumeSpikeFlatPrice: false,
+    manySmallBuysOneHugeSell: false,
+    mcapSpikeNoOrganicVolume: false,
+    deployerLinkedSelling: false,
+    abnormalEarlyVolume: false
+  },
+  deployer: { priorRugs: 0, fundingSource: "cex", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null },
+  socials: {
+    website: "https://quokka.example",
+    twitter: "https://x.com/quokka",
+    telegram: "https://t.me/quokka",
+    verified: true
+    // -5
+  },
+  smartMoney: { accumulating: true, exiting: false, walletCount: 6 },
+  // -10 (strong)
+  activity: {
+    holderChange1h: 1,
+    holderChange24h: 6,
+    organicBuyers1h: 9,
+    organicBuyers24h: 60,
+    traders1h: 90,
+    traders24h: 1500,
+    netBuyers1h: 8,
+    organicShare24h: 0.07,
+    organicScore: 66
+  },
+  launch: null,
+  // launchpad factors don't apply to fixtures — keeps the walkthrough arithmetic exact
+  narratives: [],
+  sources: { gmgn: "mock", solana: "mock", launches: "mock", rugcheck: "mock", deployer: "mock" },
+  fetchedAt: now()
+};
+var ALL_FIXTURES = [FIXTURE_AVOID, FIXTURE_WATCH, FIXTURE_NEUTRAL];
+function fixtureForAddress(address) {
+  const exact = ALL_FIXTURES.find((f) => f.identity.address === address);
+  const base = exact ?? ALL_FIXTURES[simpleHash(address) % ALL_FIXTURES.length];
+  return {
+    ...base,
+    identity: { ...base.identity, address },
+    fetchedAt: Date.now()
+  };
+}
+function simpleHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = h * 31 + s.charCodeAt(i) >>> 0;
   }
-  return out;
+  return h;
 }
 
 // lib/gmgnClient.ts
-async function fetchGmgnRaw(address, lite = false) {
-  if (lite) {
-    return { security: await call("security", address), tokenInfo: null, preview: null, feeDist: null, slippage: null, topBuyers: null };
-  }
-  const [security, tokenInfo, preview, feeDist, slippage, topBuyers] = await Promise.all([
-    call("security", address),
-    call("tokenInfo", address),
-    call("tokenPreview", address),
-    call("feeDistribution", address),
-    call("recommendSlippage", address),
-    call("topBuyers", address)
-  ]);
-  return { security, tokenInfo, preview, feeDist, slippage, topBuyers };
-}
-async function fetchGmgnData(address) {
-  if (MOCK_MODE) return mockGmgnData(address);
-  return parseGmgn(await fetchGmgnRaw(address));
-}
 function parseGmgn(raw) {
   const { security, tokenInfo, preview, feeDist, slippage, topBuyers } = raw;
-  const out = { ...EMPTY2 };
+  const out = { ...EMPTY };
   if (security !== null) {
     out.mintRenounced = asBool(pick(security, ["renounced_mint", "security.renounced_mint"]));
     out.freezeRenounced = asBool(pick(security, ["renounced_freeze_account", "security.renounced_freeze_account"]));
@@ -2434,16 +2419,16 @@ function parseGmgn(raw) {
   }
   if (tokenInfo !== null) {
     out.holderCount = out.holderCount ?? asNumber(pick(tokenInfo, ["holder_count"]));
-    out.liquidityEur = usdToEur2(asNumber(pick(tokenInfo, ["liquidity"])));
+    out.liquidityEur = usdToEur(asNumber(pick(tokenInfo, ["liquidity"])));
     const createdSec = asNumber(pick(tokenInfo, ["creation_timestamp", "open_timestamp"]));
     if (createdSec !== null) out.ageMinutes = Math.max(0, (Date.now() / 1e3 - createdSec) / 60);
   }
   if (preview !== null) {
     out.symbol = asString(pick(preview, ["symbol", "token.symbol"]));
     out.name = asString(pick(preview, ["name", "token.name"]));
-    out.marketCapEur = usdToEur2(asNumber(pick(preview, ["mc", "market_cap", "usd_market_cap"])));
-    out.priceEur = usdToEur2(asNumber(pick(preview, ["price", "usd_price"])));
-    out.volume24hEur = usdToEur2(asNumber(pick(preview, ["volume_24h", "volume24h", "v24h"])));
+    out.marketCapEur = usdToEur(asNumber(pick(preview, ["mc", "market_cap", "usd_market_cap"])));
+    out.priceEur = usdToEur(asNumber(pick(preview, ["price", "usd_price"])));
+    out.volume24hEur = usdToEur(asNumber(pick(preview, ["volume_24h", "volume24h", "v24h"])));
     const twitter = asString(pick(preview, ["twitter", "socials.twitter", "twitter_username", "link.twitter_username"]));
     const website = asString(pick(preview, ["website", "socials.website", "link.website"]));
     const telegram = asString(pick(preview, ["telegram", "socials.telegram", "link.telegram"]));
@@ -2481,20 +2466,6 @@ function parseGmgn(raw) {
   out.status = anyData ? allCore ? "ok" : "partial" : "unavailable";
   return out;
 }
-async function call(name, address) {
-  const path = GMGN.endpoints[name];
-  if (!path) return null;
-  const qs = new URLSearchParams(GMGN.commonParams).toString();
-  const url = `${GMGN.baseUrl}${path.replace("{address}", address)}${qs ? `?${qs}` : ""}`;
-  const json = await fetchJson(url, {
-    headers: { accept: "application/json", ...GMGN.headers },
-    credentials: "include"
-  });
-  if (json === null || typeof json !== "object") return null;
-  const env = json;
-  if (env.code !== void 0 && env.code !== 0 && env.code !== "0") return null;
-  return env.data ?? json;
-}
 function deriveLpStatus(security) {
   const burnStatus = asString(pick(security, ["burn_status", "security.burn_status"]));
   const burnRatio = ratioToPct(asNumber(pick(security, ["burn_ratio", "security.burn_ratio"])));
@@ -2510,7 +2481,7 @@ function deriveLpStatus(security) {
   if (burnStatus !== null || burnRatio !== null) return "unlocked";
   return "unknown";
 }
-var usdToEur2 = (v) => v === null ? null : v * EUR_PER_USD;
+var usdToEur = (v) => v === null ? null : v * EUR_PER_USD;
 function ratioToPct(v) {
   if (v === null) return null;
   return v <= 1 ? v * 100 : v;
@@ -2527,38 +2498,10 @@ function asBool(v) {
   if (v === 0 || v === "0" || v === "false") return false;
   return null;
 }
-function mockGmgnData(address) {
-  const f = fixtureForAddress(address);
-  return {
-    status: "mock",
-    symbol: f.identity.symbol,
-    name: f.identity.name,
-    ageMinutes: f.identity.ageMinutes,
-    priceEur: f.market?.priceEur ?? null,
-    marketCapEur: f.market?.marketCapEur ?? null,
-    liquidityEur: f.market?.liquidityEur ?? null,
-    volume24hEur: f.market?.volume24hEur ?? null,
-    mintRenounced: f.mint ? !f.mint.mintAuthorityActive : null,
-    freezeRenounced: f.mint ? !f.mint.freezeAuthorityActive : null,
-    isHoneypot: f.market?.sellSimulation ? !f.market.sellSimulation.ok : null,
-    isBlacklist: f.mint?.freezeAuthorityActive ?? null,
-    taxBps: f.mint?.transferFeeBps ?? null,
-    lpStatus: f.market?.lpStatus ?? null,
-    feeAuthorityActive: f.mint?.feeAuthorityActive ?? null,
-    sellSlippagePct: f.market?.sellSimulation?.slippagePct ?? null,
-    hasTax: f.mint?.transferFeeBps !== null && (f.mint?.transferFeeBps ?? 0) > 0,
-    holderCount: f.holders?.holderCount ?? null,
-    top10Pct: f.holders?.top10Pct ?? null,
-    sniperHoldPct: f.holders?.bundledLaunchPct ?? null,
-    socials: f.socials,
-    smartMoney: f.smartMoney,
-    behavior: f.behavior
-  };
-}
 function emptyGmgnData() {
-  return { ...EMPTY2 };
+  return { ...EMPTY };
 }
-var EMPTY2 = {
+var EMPTY = {
   status: "unavailable",
   symbol: null,
   name: null,
@@ -2585,7 +2528,6 @@ var EMPTY2 = {
 };
 
 // lib/qualityScorer.ts
-var GRAD_CAP_EUR = 63e3;
 function fmtK2(n) {
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(0)}k`;
@@ -2641,24 +2583,20 @@ function scoreQuality(a, w = QUALITY_WEIGHTS, l = QUALITY_LIMITS) {
     if (m.liquidityEur >= l.minLiquidityEur && m.liquidityEur / m.marketCapEur >= l.minLiqMcapRatio) {
       hit(w.liquidityDepth, `Real liquidity depth ($${Math.round(m.liquidityEur / 1e3)}k, ${(m.liquidityEur / m.marketCapEur * 100).toFixed(0)}% of cap).`);
     }
-    if (m.volume24hEur !== null && m.marketCapEur > 0) {
-      const ratio = m.volume24hEur / m.marketCapEur;
-      if (ratio >= l.volMcapMin && ratio <= l.volMcapMax) {
-        hit(w.organicVolume, "Volume/market-cap ratio in a healthy band.");
-      }
-    }
   }
   if (a.launch?.bondingCurveComplete === true) {
     hit(w.graduated, "Graduated its bonding curve \u2014 survived the launchpad.");
   } else if (a.launch?.bondingCurveComplete === false && a.market?.marketCapEur != null) {
-    const progress = Math.min(1, a.market.marketCapEur / GRAD_CAP_EUR);
-    const pts = Math.round(w.curveTraction * progress);
-    if (pts > 0) {
-      hit(pts, `Curve traction: $${fmtK2(a.market.marketCapEur)} cap (~${Math.round(progress * 100)}% to graduation).`);
+    const progress = a.launch.curveProgressPct != null ? a.launch.curveProgressPct / 100 : null;
+    const pts = progress === null ? 0 : Math.round(w.curveTraction * progress);
+    if (pts > 0 && progress !== null) {
+      hit(pts, `Curve traction: $${fmtK2(a.market.marketCapEur)} cap (${Math.round(progress * 100)}% to graduation).`);
     }
   }
-  if (a.launch?.replyCount !== null && a.launch?.replyCount !== void 0 && a.launch.replyCount >= l.minReplies) {
-    hit(w.communityActivity, `Active launchpad community (${a.launch.replyCount} comments).`);
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people !== null && people >= l.minRealBuyers) {
+    hit(w.realBuyers, `${people} real people (not bots) bought in 24h.`);
+    if (people >= l.minRealBuyers * 3) hit(w.realBuyersMany, "Broad real demand.");
   }
   const age = a.identity.ageMinutes;
   if (age !== null) {
@@ -2809,10 +2747,14 @@ function scoreToken(a, w = WEIGHTS, l = LIMITS) {
       );
     }
   }
+  if (a.suspicious === true) hit(w.flaggedSuspicious, "Flagged as suspicious by Jupiter.");
   const launch = a.launch;
   if (launch) {
     if (launch.bannedOnPlatform === true) {
       hit(w.platformBanned, "Banned/flagged on its own launch platform.");
+    }
+    if (launch.mayhem === true) {
+      hit(w.mayhemActive, "Mayhem mode \u2014 the platform's bot holds half the supply and moves the price; the market cap isn't real demand.");
     }
     if (launch.bondingCurveComplete === false) {
       hit(w.bondingCurveActive, "Still on the launch bonding curve \u2014 ultra-early, most such coins fail.");
@@ -2870,8 +2812,10 @@ function scoreToken(a, w = WEIGHTS, l = LIMITS) {
     if (d.priorLaunches !== null && d.priorDeadLaunches !== null && d.priorLaunches >= l.serialMinLaunches && d.priorDeadLaunches / d.priorLaunches >= l.serialDeadRatio) {
       hit(
         w.serialDeployer,
-        `Serial launcher \u2014 creator has ${d.priorLaunches} prior coins, ${d.priorDeadLaunches} dead/abandoned.`
+        `Serial launcher \u2014 this dev made ${d.priorLaunches.toLocaleString("en-US")} coins before; ${(d.priorLaunches - d.priorDeadLaunches).toLocaleString("en-US")} ever graduated.`
       );
+    } else if (d.priorLaunches !== null && d.priorLaunches >= 3 && (d.graduatedLaunches ?? 0) === 0) {
+      hit(w.repeatLauncher, `Dev launched ${d.priorLaunches} coins before and none graduated.`);
     }
   }
   const s = a.socials;
@@ -2967,16 +2911,10 @@ function hasX() {
 }
 function rpcUrlPool() {
   if (current.heliusKey) return [`https://mainnet.helius-rpc.com/?api-key=${current.heliusKey}`];
-  return [SOLANA.rpcUrl, ...SOLANA.fallbackRpcUrls];
+  return SOLANA.rpcUrl ? [SOLANA.rpcUrl] : [];
 }
 function activeSupportsDas() {
   return hasHelius() || SOLANA.supportsDas;
-}
-function effectiveScanBudget() {
-  return hasHelius() ? LIVE_FEED.scanBudgetPerPoll * 3 : LIVE_FEED.scanBudgetPerPoll;
-}
-function effectiveConcurrency() {
-  return hasHelius() ? LIVE_FEED.scanConcurrency * 2 : LIVE_FEED.scanConcurrency;
 }
 
 // lib/twitterClient.ts
@@ -3049,27 +2987,113 @@ function computeWatchAlerts(baseline, current2) {
   return alerts;
 }
 
+// lib/ed25519.ts
+var P = (1n << 255n) - 19n;
+var D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+var ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function powMod(b, e) {
+  let r = 1n;
+  let base = b % P;
+  for (let x = e; x > 0n; x >>= 1n) {
+    if (x & 1n) r = r * base % P;
+    base = base * base % P;
+  }
+  return r;
+}
+var memo = /* @__PURE__ */ new Map();
+function isWalletAddress(addr) {
+  const hit = memo.get(addr);
+  if (hit !== void 0) return hit;
+  const r = compute(addr);
+  if (memo.size > 5e3) memo.clear();
+  memo.set(addr, r);
+  return r;
+}
+function compute(addr) {
+  let n = 0n;
+  for (const c of addr) {
+    const i = ALPHABET.indexOf(c);
+    if (i < 0) return null;
+    n = n * 58n + BigInt(i);
+  }
+  if (n >> 256n || addr.length < 32) return null;
+  let y = 0n;
+  for (let i = 0; i < 32; i++) {
+    y = y << 8n | n & 255n;
+    n >>= 8n;
+  }
+  y &= (1n << 255n) - 1n;
+  if (y >= P) return false;
+  const y2 = y * y % P;
+  const x2 = (y2 - 1n + P) % P * powMod((D * y2 + 1n) % P, P - 2n) % P;
+  return x2 === 0n || powMod(x2, (P - 1n) / 2n) === 1n;
+}
+
+// lib/holderMath.ts
+var SYSTEM_PROGRAM = "11111111111111111111111111111111";
+function classifyHolder(acc3, burnAddresses, knownPoolOwners) {
+  if (acc3.owner !== null && burnAddresses.has(acc3.owner)) return "burn";
+  if (acc3.owner !== null && knownPoolOwners.has(acc3.owner)) return "program";
+  if (acc3.ownerProgram !== null && acc3.ownerProgram !== SYSTEM_PROGRAM) return "program";
+  if (acc3.owner !== null && isWalletAddress(acc3.owner) === false) return "program";
+  return "wallet";
+}
+function computeConcentration(accounts, supply, burnAddresses, knownPoolOwners = /* @__PURE__ */ new Set()) {
+  if (!(supply > 0)) return null;
+  const pct2 = (xs) => Math.min(100, xs.reduce((s, a) => s + a.amount, 0) / supply * 100);
+  const wallets = [];
+  const programs = [];
+  const burns = [];
+  for (const a of accounts) {
+    const kind = classifyHolder(a, burnAddresses, knownPoolOwners);
+    (kind === "wallet" ? wallets : kind === "program" ? programs : burns).push(a);
+  }
+  const byOwner = /* @__PURE__ */ new Map();
+  for (const w of wallets) {
+    const k = w.owner ?? `acct:${w.address}`;
+    byOwner.set(k, (byOwner.get(k) ?? 0) + w.amount);
+  }
+  const ranked = [...byOwner.values()].sort((a, b) => b - a).map((amount) => ({ amount }));
+  return {
+    top5Pct: pct2(ranked.slice(0, 5)),
+    top10Pct: pct2(ranked.slice(0, 10)),
+    largestWalletPct: ranked.length > 0 ? pct2(ranked.slice(0, 1)) : null,
+    programHeldPct: pct2(programs),
+    burnedPct: pct2(burns)
+  };
+}
+function effectiveTransferFeeBps(olderBps, newerBps) {
+  if (olderBps === null && newerBps === null) return null;
+  return Math.max(olderBps ?? 0, newerBps ?? 0);
+}
+function uiAmountOf(v) {
+  if (!v) return null;
+  for (const raw of [v.uiAmountString, v.uiAmount]) {
+    const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
 // lib/rugcheckClient.ts
 var EMPTY_AUDIT = {
   status: "unavailable",
   lpStatus: null,
   externalFlags: [],
   holders: null,
-  mintAuthorityActive: null,
-  freezeAuthorityActive: null,
-  metadataMutable: null,
+  mint: null,
   rugged: null
 };
 var rugcheckAdapter = {
-  async fetchAudit(address, excludeTokenAccounts = [], creator = null) {
+  async fetchAudit(address, creator = null) {
     if (MOCK_MODE) return { ...EMPTY_AUDIT, status: "mock" };
     if (!RUGCHECK.enabled) return { ...EMPTY_AUDIT, status: "disabled" };
-    const json = await fetchJson(RUGCHECK.endpoint.replace("{address}", address));
+    const json = await fetchJson(RUGCHECK.endpoint.replace("{address}", address), void 0, { missOk: true });
     if (json === null) return { ...EMPTY_AUDIT };
-    return parseRugcheckReport(json, excludeTokenAccounts, creator);
+    return parseRugcheckReport(json, creator);
   }
 };
-function parseRugcheckReport(json, excludeTokenAccounts = [], creatorHint = null) {
+function parseRugcheckReport(json, creatorHint = null) {
   const externalFlags = [];
   const risks = pick(json, ["risks"]);
   if (Array.isArray(risks)) {
@@ -3084,42 +3108,65 @@ function parseRugcheckReport(json, excludeTokenAccounts = [], creatorHint = null
   if (Array.isArray(markets)) {
     let bestLiq = -1;
     for (const m of markets) {
-      for (const k of ["liquidityAAccount", "liquidityBAccount", "pubkey"]) {
+      for (const k of ["liquidityA", "liquidityB", "pubkey", "liquidityAAccount.owner", "liquidityBAccount.owner"]) {
         const v = asString(pick(m, [k]));
         if (v) vaults.add(v);
       }
-      const pct = asNumber(pick(m, ["lp.lpLockedPct"]));
+      const pct2 = asNumber(pick(m, ["lp.lpLockedPct"]));
       const liq = asNumber(pick(m, ["lp.lpLockedUSD"])) ?? asNumber(pick(m, ["lp.quoteUSD"])) ?? 0;
-      if (pct !== null && liq > bestLiq) {
+      if (pct2 !== null && liq > bestLiq) {
         bestLiq = liq;
-        lockedPct = pct;
+        lockedPct = pct2;
       }
     }
   }
   lockedPct ??= asNumber(pick(json, ["lpLockedPct"]));
-  const hasToken = pick(json, ["token"]) !== void 0;
-  const mintAuth = pick(json, ["mintAuthority", "token.mintAuthority"]);
-  const freezeAuth = pick(json, ["freezeAuthority", "token.freezeAuthority"]);
-  const mutable = pick(json, ["tokenMeta.mutable"]);
   const rugged = pick(json, ["rugged"]);
   return {
     status: "ok",
     lpStatus: lpStatusFromLockedPct(lockedPct),
     externalFlags,
-    holders: parseHolders(json, vaults, excludeTokenAccounts, creatorHint),
-    mintAuthorityActive: hasToken ? typeof mintAuth === "string" && mintAuth.length > 0 : null,
-    freezeAuthorityActive: hasToken ? typeof freezeAuth === "string" && freezeAuth.length > 0 : null,
-    metadataMutable: typeof mutable === "boolean" ? mutable : null,
+    holders: parseHolders(json, vaults, creatorHint),
+    mint: parseMint(json),
     rugged: typeof rugged === "boolean" ? rugged : null
   };
 }
-function parseHolders(json, vaults, excludeTokenAccounts, creatorHint) {
+function parseMint(json) {
+  const token = pick(json, ["token"]);
+  if (!token || typeof token !== "object") return null;
+  const live = (v) => typeof v === "string" && v.length > 0;
+  const program = asString(pick(json, ["tokenProgram"]));
+  const is2022 = program === null ? null : program === TOKEN_2022_PROGRAM2;
+  const ext = pick(json, ["token_extensions"]);
+  const known2 = is2022 === false || ext !== void 0 && typeof ext === "object";
+  const has = (paths) => known2 ? pick(ext, paths) !== void 0 : null;
+  const fees = [
+    asNumber(pick(ext, ["transferFeeConfig.olderTransferFee.transferFeeBasisPoints"])),
+    asNumber(pick(ext, ["transferFeeConfig.newerTransferFee.transferFeeBasisPoints"]))
+  ];
+  const mutable = pick(json, ["tokenMeta.mutable"]);
+  return {
+    mintAuthorityActive: live(pick(token, ["mintAuthority"])),
+    // "Pausable" lets the issuer stop ALL transfers — a freeze by another name.
+    freezeAuthorityActive: live(pick(token, ["freezeAuthority"])) || has(["pausableConfig.authority"]) === true,
+    metadataMutable: typeof mutable === "boolean" ? mutable : null,
+    isToken2022: is2022,
+    transferFeeBps: known2 ? effectiveTransferFeeBps(fees[0], fees[1]) ?? 0 : null,
+    feeAuthorityActive: has(["transferFeeConfig.transferFeeConfigAuthority", "transferFeeConfig.withdrawWithheldAuthority"]),
+    permanentDelegateActive: has(["permanentDelegate.delegate"]),
+    transferHookActive: has(["transferHook.programId"]),
+    defaultAccountFrozen: known2 ? asNumber(pick(ext, ["defaultAccountState.state"])) === 2 : null,
+    nonTransferable: known2 ? pick(ext, ["nonTransferable"]) === true : null
+  };
+}
+var TOKEN_2022_PROGRAM2 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+function parseHolders(json, vaults, creatorHint) {
   const top = pick(json, ["topHolders"]);
   const totalHolders = asNumber(pick(json, ["totalHolders"]));
   if (!Array.isArray(top) || top.length === 0) {
     return totalHolders !== null ? { ...NO_CONCENTRATION, holderCount: totalHolders } : null;
   }
-  const pools = /* @__PURE__ */ new Set([...vaults, ...excludeTokenAccounts, ...SOLANA.knownPoolAuthorities]);
+  const pools = /* @__PURE__ */ new Set([...vaults, ...SOLANA.knownPoolAuthorities]);
   const known2 = pick(json, ["knownAccounts"]);
   if (known2 && typeof known2 === "object") {
     for (const [addr, v] of Object.entries(known2)) {
@@ -3134,15 +3181,15 @@ function parseHolders(json, vaults, excludeTokenAccounts, creatorHint) {
   let devPct = 0;
   let sawPct = false;
   for (const h of top) {
-    const pct = asNumber(pick(h, ["pct"]));
-    if (pct === null || pct < 0 || pct > 100) continue;
+    const pct2 = asNumber(pick(h, ["pct"]));
+    if (pct2 === null || pct2 < 0 || pct2 > 100) continue;
     sawPct = true;
     const address = asString(pick(h, ["address"])) ?? "";
     const owner = asString(pick(h, ["owner"])) ?? `acct:${address}`;
-    if (pools.has(address) || pools.has(owner) || burns.has(owner)) continue;
-    byOwner.set(owner, (byOwner.get(owner) ?? 0) + pct);
-    if (pick(h, ["insider"]) === true) insiderPct += pct;
-    if (creator && owner === creator) devPct += pct;
+    if (pools.has(address) || pools.has(owner) || burns.has(owner) || isWalletAddress(owner) === false) continue;
+    byOwner.set(owner, (byOwner.get(owner) ?? 0) + pct2);
+    if (pick(h, ["insider"]) === true) insiderPct += pct2;
+    if (creator && owner === creator) devPct += pct2;
   }
   if (!sawPct) return totalHolders !== null ? { ...NO_CONCENTRATION, holderCount: totalHolders } : null;
   const ranked = [...byOwner.values()].sort((a, b) => b - a);
@@ -3169,72 +3216,28 @@ var NO_CONCENTRATION = {
   devHoldsPct: null
 };
 
-// lib/holderMath.ts
-var SYSTEM_PROGRAM = "11111111111111111111111111111111";
-function classifyHolder(acc3, burnAddresses, knownPoolOwners) {
-  if (acc3.owner !== null && burnAddresses.has(acc3.owner)) return "burn";
-  if (acc3.owner !== null && knownPoolOwners.has(acc3.owner)) return "program";
-  if (acc3.ownerProgram !== null && acc3.ownerProgram !== SYSTEM_PROGRAM) return "program";
-  return "wallet";
-}
-function computeConcentration(accounts, supply, burnAddresses, knownPoolOwners = /* @__PURE__ */ new Set()) {
-  if (!(supply > 0)) return null;
-  const pct = (xs) => Math.min(100, xs.reduce((s, a) => s + a.amount, 0) / supply * 100);
-  const wallets = [];
-  const programs = [];
-  const burns = [];
-  for (const a of accounts) {
-    const kind = classifyHolder(a, burnAddresses, knownPoolOwners);
-    (kind === "wallet" ? wallets : kind === "program" ? programs : burns).push(a);
-  }
-  const byOwner = /* @__PURE__ */ new Map();
-  for (const w of wallets) {
-    const k = w.owner ?? `acct:${w.address}`;
-    byOwner.set(k, (byOwner.get(k) ?? 0) + w.amount);
-  }
-  const ranked = [...byOwner.values()].sort((a, b) => b - a).map((amount) => ({ amount }));
-  return {
-    top5Pct: pct(ranked.slice(0, 5)),
-    top10Pct: pct(ranked.slice(0, 10)),
-    largestWalletPct: ranked.length > 0 ? pct(ranked.slice(0, 1)) : null,
-    programHeldPct: pct(programs),
-    burnedPct: pct(burns)
-  };
-}
-function effectiveTransferFeeBps(olderBps, newerBps) {
-  if (olderBps === null && newerBps === null) return null;
-  return Math.max(olderBps ?? 0, newerBps ?? 0);
-}
-function uiAmountOf(v) {
-  if (!v) return null;
-  for (const raw of [v.uiAmountString, v.uiAmount]) {
-    const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
 // lib/solanaClient.ts
-var TOKEN_2022_PROGRAM2 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-async function fetchSolanaData(address, lite = false, excludeTokenAccounts = [], creatorAddress = null, curveComplete = null, fresh = false) {
+var TOKEN_2022_PROGRAM3 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+async function fetchSolanaData(address, creatorAddress = null, fresh = false) {
   if (MOCK_MODE) {
     const f = fixtureForAddress(address);
     return { mint: f.mint, holders: f.holders, decimals: null, status: "mock" };
   }
+  if (rpcUrlPool().length === 0) return { mint: null, holders: null, decimals: null, status: "disabled" };
   const mi = await fetchMintInfo(address, fresh);
-  if (lite) {
-    const holders2 = await fetchHolderInfoLite(address, excludeTokenAccounts, curveComplete, mi?.supply ?? null);
-    return { mint: mi?.mint ?? null, holders: holders2, decimals: mi?.decimals ?? null, status: mi ? "partial" : "unavailable" };
-  }
   const holders = await fetchHolderInfo(address, creatorAddress, mi?.supply ?? null);
   const mint = mi?.mint ?? null;
   const status = mint && holders ? "ok" : mint || holders ? "partial" : "unavailable";
   return { mint, holders, decimals: mi?.decimals ?? null, status };
 }
+function peekMintInfo(address) {
+  const v = mintCache.get(address)?.v;
+  return v ? { mint: { ...v.mint, metadataMutable: null }, holders: null, decimals: v.decimals, status: "partial" } : { mint: null, holders: null, decimals: null, status: "unavailable" };
+}
 var mintCache = /* @__PURE__ */ new Map();
 var MINT_TTL_MS = 6e4;
 async function primeMintInfos(mints) {
-  if (MOCK_MODE) return;
+  if (MOCK_MODE || rpcUrlPool().length === 0) return;
   const now2 = Date.now();
   const need = [...new Set(mints)].filter((m) => {
     const hit = mintCache.get(m);
@@ -3270,7 +3273,7 @@ function parseMintAccount(value) {
   const parsed = value?.data?.parsed;
   if (!value || !parsed || parsed.type !== "mint" || !parsed.info) return null;
   const info = parsed.info;
-  const isToken2022 = value.owner === TOKEN_2022_PROGRAM2;
+  const isToken2022 = value.owner === TOKEN_2022_PROGRAM3;
   const mintAuthorityActive = info.mintAuthority != null;
   const freezeAuthorityActive = info.freezeAuthority != null;
   let transferFeeBps = null;
@@ -3369,27 +3372,6 @@ function parseLargest(largestRes) {
   const value = largestRes?.value;
   return (value ?? []).map((a) => ({ address: a.address ?? "", amount: uiAmountOf(a) ?? 0 })).filter((a) => a.address && a.amount > 0);
 }
-async function fetchHolderInfoLite(address, excludeTokenAccounts, curveComplete, knownSupply = null) {
-  if (curveComplete !== false) return null;
-  const largestRes = await rpcCall(rpcUrlPool(), "getTokenLargestAccounts", [address, { commitment: "confirmed" }]);
-  const excluded = new Set(excludeTokenAccounts);
-  const accounts = parseLargest(largestRes).filter((a) => !excluded.has(a.address));
-  if (accounts.length === 0) return null;
-  const supply = knownSupply ?? await fetchSupply(address);
-  if (supply === null || supply <= 0) return null;
-  const pct = (slice) => Math.min(100, slice.reduce((s, a) => s + a.amount, 0) / supply * 100);
-  return {
-    holderCount: null,
-    top5Pct: pct(accounts.slice(0, 5)),
-    top10Pct: pct(accounts.slice(0, 10)),
-    largestNonLpWalletPct: pct(accounts.slice(0, 1)),
-    bundledLaunchPct: null,
-    smartMoneyPct: null,
-    // needs owner resolution — full scans only
-    devHoldsPct: null
-    // needs owner resolution — full scans only
-  };
-}
 async function fetchSupply(address) {
   const res = await rpcCall(rpcUrlPool(), "getTokenSupply", [address, { commitment: "confirmed" }]);
   return uiAmountOf(res?.value);
@@ -3422,29 +3404,15 @@ async function fetchOwnerPrograms(owners) {
 var ICON_URL = new URL("../icons/icon128.png", self.location.href).href;
 var RECENT_KEY = "ck:recent";
 var BASE58_RE4 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-var cache = /* @__PURE__ */ new Map();
+var cache2 = /* @__PURE__ */ new Map();
 var inFlight = /* @__PURE__ */ new Map();
-function refreshMarket(entry) {
-  const dex = peekDexscreenerToken(entry.analysis.identity.address);
-  if (!dex) return entry;
-  const prev = entry.analysis.market;
-  const market = {
-    priceEur: dex.priceUsd ?? prev?.priceEur ?? null,
-    marketCapEur: dex.marketCapUsd ?? prev?.marketCapEur ?? null,
-    liquidityEur: dex.liquidityUsd ?? prev?.liquidityEur ?? null,
-    volume24hEur: dex.volume24hUsd ?? prev?.volume24hEur ?? null,
-    lpStatus: prev?.lpStatus ?? "unknown",
-    sellSimulation: prev?.sellSimulation ?? null,
-    priceChange1h: dex.priceChange1h,
-    priceChange6h: dex.priceChange6h,
-    priceChange24h: dex.priceChange24h,
-    buys1h: dex.buys1h,
-    sells1h: dex.sells1h
-  };
-  const analysis = { ...entry.analysis, market };
-  const next = { ...entry, analysis, risk: scoreToken(analysis), quality: scoreQuality(analysis) };
-  cache.set(analysis.identity.address, next);
-  return next;
+async function keepAlive(job) {
+  const beat = setInterval(() => void chrome.runtime.getPlatformInfo(), 2e4);
+  try {
+    return await job();
+  } finally {
+    clearInterval(beat);
+  }
 }
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   handle(msg).then(sendResponse).catch((err) => sendResponse({ ok: false, error: String(err) }));
@@ -3465,7 +3433,7 @@ function settingsResponse() {
 async function handle(msg) {
   switch (msg.type) {
     case "ANALYZE_TOKEN":
-      return analyzeToken(msg.address, msg.force === true, msg.rawGmgn);
+      return keepAlive(() => analyzeToken(msg.address, msg.force === true, msg.rawGmgn, msg.lite === true));
     case "GET_RECENT": {
       const recent = await loadRecent();
       return { ok: true, recent };
@@ -3496,7 +3464,7 @@ async function handle(msg) {
       if ("bankrollUsd" in msg) patch.bankrollUsd = msg.bankrollUsd ?? null;
       if ("riskPct" in msg) patch.riskPct = msg.riskPct ?? null;
       await setSettings(patch);
-      if ("heliusKey" in msg) cache.clear();
+      if ("heliusKey" in msg) cache2.clear();
       return settingsResponse();
     }
     case "CHECK_X": {
@@ -3522,9 +3490,9 @@ async function handle(msg) {
       const { gems } = await loadGems();
       return {
         ok: true,
-        picks: buildPicks(gems, radar.ok ? radar.rows : [], [...feed.values()]),
+        picks: buildPicks(gems, radar.ok ? radar.rows : [], feedRows),
         watching: radar.ok ? radar.watching : 0,
-        scannedLaunches: feed.size,
+        scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null
       };
     }
@@ -3545,140 +3513,137 @@ async function handle(msg) {
       return { ok: false, error: `Unknown message type: ${msg.type}` };
   }
 }
-var feed = /* @__PURE__ */ new Map();
-var notified = /* @__PURE__ */ new Set();
+var NURSERY_KEY = "ck:nursery";
+var nursery = null;
+var nurseryLoading = null;
+var nurserySavedAt = 0;
+var launchesSeen = 0;
+function loadNursery() {
+  if (nursery) return Promise.resolve(nursery);
+  nurseryLoading ??= chrome.storage.session.get(NURSERY_KEY).then((d) => {
+    const v = d[NURSERY_KEY];
+    nursery ??= new Map((v?.coins ?? []).map((c) => [c.mint, c]));
+    launchesSeen = Math.max(launchesSeen, v?.seen ?? 0);
+    return nursery;
+  });
+  return nurseryLoading;
+}
+async function saveNursery(n) {
+  if (Date.now() - nurserySavedAt < 25e3) return;
+  nurserySavedAt = Date.now();
+  await chrome.storage.session.set({ [NURSERY_KEY]: { seen: launchesSeen, coins: [...n.values()] } });
+}
+var feedRows = [];
 var feedInFlight = null;
 var lastFeedSweepAt = 0;
 function getLiveFeed() {
   if (!LIVE_FEED.enabled) return Promise.resolve({ ok: false, error: "Live feed disabled in config." });
   if (feedInFlight) return feedInFlight;
-  feedInFlight = doLiveFeedSweep().finally(() => {
+  if (feedRows.length > 0 && Date.now() - lastFeedSweepAt < LIVE_FEED.pollIntervalMs * 0.8) return Promise.resolve(feedResponse());
+  feedInFlight = keepAlive(doLiveFeedSweep).finally(() => {
     feedInFlight = null;
   });
   return feedInFlight;
 }
-async function doLiveFeedSweep() {
-  lastFeedSweepAt = Date.now();
-  const [pumpCoins, dexAddrs] = await Promise.all([
-    fetchPumpfunNewCoins(LIVE_FEED.fetchCount),
-    fetchDexscreenerNewSolana(LIVE_FEED.fetchCount)
-  ]);
-  const seen = /* @__PURE__ */ new Set();
-  const coins = [];
-  for (const c of pumpCoins) {
-    if (seen.has(c.mint)) continue;
-    seen.add(c.mint);
-    coins.push(c);
-  }
-  for (const mint of dexAddrs) {
-    if (seen.has(mint)) continue;
-    seen.add(mint);
-    coins.push({ mint, symbol: null, name: null, createdMs: null });
-  }
-  if (coins.length === 0 && feed.size === 0) {
-    return {
-      ok: false,
-      error: MOCK_MODE ? "Live feed needs live mode (MOCK_MODE=false)." : "Live launch source unavailable right now."
-    };
-  }
-  for (const [mint, row] of feed) {
-    if (row.ageMinutes !== null) {
-      row.ageMinutes += (Date.now() - row.scannedAt) / 6e4;
-      row.scannedAt = Date.now();
-      if (row.ageMinutes > LIVE_FEED.maxAgeMinutes) feed.delete(mint);
-    }
-  }
-  const toScan = coins.filter((c) => {
-    const cached = cache.get(c.mint);
-    return !(cached && Date.now() - cached.at < CACHE_TTL_MS);
-  }).sort((a, b) => (b.createdMs ?? 0) - (a.createdMs ?? 0)).slice(0, effectiveScanBudget());
-  await primeDexscreenerTokens([...coins.map((c) => c.mint), ...feed.keys()]);
-  await primeMintInfos(toScan.map((c) => c.mint));
-  let scannedThisPoll = toScan.length;
-  let next = 0;
-  const worker = async () => {
-    while (next < toScan.length) {
-      const c = toScan[next++];
-      await analyzeToken(
-        c.mint,
-        false,
-        void 0,
-        /*lite*/
-        true
-      );
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(effectiveConcurrency(), toScan.length) }, worker));
-  let fullUpgradesThisPoll = 0;
-  const seedPool = [];
-  for (const c of coins) {
-    let entry = cache.get(c.mint);
-    if (!entry) continue;
-    entry = refreshMarket(entry);
-    if (entry.lite && fullUpgradesThisPoll < 3 && !entry.risk.insufficientData && entry.risk.riskScore <= LIVE_FEED.notifyMaxScore && entry.analysis.launch?.bondingCurveComplete !== false) {
-      fullUpgradesThisPoll++;
-      await analyzeToken(
-        c.mint,
-        false,
-        void 0,
-        /*lite*/
-        false
-      );
-      entry = cache.get(c.mint) ?? entry;
-    }
-    const verdict = entry.lite ? { gem: false, blockers: ["Full background check pending."] } : gemBackgroundCheck(entry.analysis, entry.risk, entry.quality);
-    const kingGrade = computeKingGrade(entry.analysis, entry.risk, entry.quality);
-    const rug = assessRugPotential(entry.analysis, entry.risk);
-    const row = {
-      address: c.mint,
-      symbol: entry.analysis.identity.symbol ?? c.symbol,
-      name: entry.analysis.identity.name ?? c.name,
-      ageMinutes: entry.analysis.identity.ageMinutes ?? (c.createdMs ? Math.max(0, (Date.now() - c.createdMs) / 6e4) : null),
-      marketCapEur: entry.analysis.market?.marketCapEur ?? null,
-      priceUsd: entry.analysis.market?.priceEur != null ? entry.analysis.market.priceEur / EUR_PER_USD : null,
-      riskScore: entry.risk.riskScore,
-      signal: entry.risk.signal,
-      topReason: entry.risk.reasons[0]?.text ?? null,
-      qualityScore: entry.quality.insufficientData ? null : entry.quality.qualityScore,
-      grade: kingGrade.grade,
-      gem: verdict.gem,
-      rugVerdict: rug.verdict,
-      liveState: assessLiveState(entry.analysis.market).state,
-      graduated: entry.analysis.launch?.bondingCurveComplete ?? null,
-      narratives: entry.analysis.narratives,
-      twitter: entry.analysis.socials?.twitter ?? null,
-      tracked: trackedMints.has(c.mint),
-      early: earlyForFeed(entry),
-      insufficientData: entry.risk.insufficientData,
-      unverified: entry.analysis.holders === null || !entry.analysis.market || entry.analysis.market.lpStatus === "unknown",
-      scannedAt: Date.now()
-    };
-    feed.set(c.mint, row);
-    maybeNotifyLowRisk(row);
-    seedPool.push({ mint: c.mint, entry });
-  }
-  queueSeedCandidates(seedPool);
-  const rows = [...feed.values()].sort((a, b) => (a.ageMinutes ?? 1e9) - (b.ageMinutes ?? 1e9)).slice(0, LIVE_FEED.maxRows);
-  if (feed.size > LIVE_FEED.maxRows * 2) {
-    const keep = new Set(rows.map((r) => r.address));
-    for (const k of feed.keys()) if (!keep.has(k)) feed.delete(k);
-  }
-  return { ok: true, feed: rows, source: MOCK_MODE ? "mock" : "ok", scannedThisPoll };
+function feedResponse() {
+  return { ok: true, feed: feedRows, source: "ok", watching: nursery?.size ?? 0, launchesSeen };
 }
-function maybeNotifyLowRisk(row) {
-  if (!LIVE_FEED.notifyLowRisk || MOCK_MODE) return;
-  if (!row.gem) return;
-  if (notified.has(row.address)) return;
-  notified.add(row.address);
-  if (notified.size > 500) notified.clear();
-  const sym = row.symbol ?? `${row.address.slice(0, 4)}\u2026${row.address.slice(-4)}`;
-  chrome.notifications.create(`ck-${row.address}`, {
-    type: "basic",
-    iconUrl: ICON_URL,
-    // King Grade only — one number, higher = better. (This used to append the
-    // raw risk score, which runs the OPPOSITE direction.)
-    title: `\u{1F48E} ${sym} \u2014 King Grade ${row.grade ?? "?"}% ${gradeLabel(row.grade)}`,
-    message: "Graduated, LP secured, no whale wallet, creator screened. Still speculative \u2014 research it yourself. Click to open on GMGN."
+async function doLiveFeedSweep() {
+  if (MOCK_MODE) return { ok: false, error: "Live feed needs live mode (MOCK_MODE=false)." };
+  lastFeedSweepAt = Date.now();
+  const n = await loadNursery();
+  const now2 = Date.now();
+  const recent = await fetchJupRecent();
+  for (const j of recent ?? []) {
+    if (!n.has(j.mint)) launchesSeen++;
+    plant(n, j, now2);
+  }
+  await primeJupTokens(due(n, now2, NURSERY.recheckPerSweep), true);
+  for (const mint of [...n.keys()]) {
+    const j = peekJupToken(mint);
+    if (j) plant(n, j, now2);
+  }
+  prune(n, now2);
+  await saveNursery(n);
+  if (recent === null && n.size === 0) {
+    return { ok: false, error: "The launch source (Jupiter) is not answering right now \u2014 retrying automatically." };
+  }
+  const scored = [...n.values()].map((s) => ({ mint: s.mint, j: s.j, entry: liteEntry(s.j) }));
+  const best = scored.map((x) => ({ x, early: earlyFor(x.entry) })).sort((a, b) => (b.early.score ?? 0) - (a.early.score ?? 0)).slice(0, 99);
+  await primeMintInfos(best.map((b) => b.x.mint));
+  for (const b of best) b.x.entry = liteEntry(b.x.j);
+  const top = best.slice(0, LIVE_FEED.maxRows).map((b) => b.x);
+  const newest = [...scored].sort((a, b) => (b.j.createdMs ?? 0) - (a.j.createdMs ?? 0)).slice(0, 20);
+  const rows = /* @__PURE__ */ new Map();
+  for (const x of [...top, ...newest]) {
+    const full = cache2.get(x.mint);
+    const entry = full && !full.lite && now2 - full.at < CACHE_TTL_MS ? full : x.entry;
+    rows.set(x.mint, feedRowOf(x.mint, entry));
+  }
+  feedRows = [...rows.values()];
+  for (const r of feedRows) maybeNotifyGem(r);
+  queueSeedCandidates(best.map((b) => ({ mint: b.x.mint, entry: b.x.entry })));
+  return feedResponse();
+}
+function liteEntry(j) {
+  const analysis = mergeSources({
+    address: j.mint,
+    gmgn: emptyGmgnData(),
+    solana: peekMintInfo(j.mint),
+    jup: j,
+    audit: { ...EMPTY_AUDIT, status: "disabled" },
+    dex: null,
+    sellQuote: null
+  });
+  return { analysis, risk: scoreToken(analysis), quality: scoreQuality(analysis), at: Date.now(), lite: true };
+}
+function feedRowOf(mint, entry) {
+  const { analysis: a, risk, quality } = entry;
+  const early = earlyFor(entry);
+  return {
+    address: mint,
+    symbol: a.identity.symbol,
+    name: a.identity.name,
+    ageMinutes: a.identity.ageMinutes,
+    marketCapEur: a.market?.marketCapEur ?? null,
+    priceUsd: a.market?.priceEur != null ? a.market.priceEur / EUR_PER_USD : null,
+    riskScore: risk.riskScore,
+    signal: risk.signal,
+    topReason: risk.reasons[0]?.text ?? null,
+    qualityScore: quality.insufficientData ? null : quality.qualityScore,
+    grade: computeKingGrade(a, risk, quality).grade,
+    // Gem verdict strictly requires full-scan data (never lite).
+    gem: !entry.lite && gemBackgroundCheck(a, risk, quality).gem,
+    rugVerdict: assessRugPotential(a, risk).verdict,
+    liveState: assessLiveState(a.market).state,
+    graduated: a.launch?.bondingCurveComplete ?? null,
+    holderCount: a.holders?.holderCount ?? null,
+    curveProgressPct: a.launch?.curveProgressPct ?? null,
+    narratives: a.narratives,
+    twitter: a.socials?.twitter ?? null,
+    tracked: trackedMints.has(mint),
+    early: { score: early.score, verdict: early.verdict, headline: early.disqualifiers[0] ?? early.strengths[0] ?? early.concerns[0] ?? null },
+    insufficientData: risk.insufficientData,
+    unverified: entry.lite || a.holders?.largestNonLpWalletPct == null || a.market === null,
+    scannedAt: Date.now()
+  };
+}
+var GEM_NOTIFIED_KEY = "ck:gem-notified";
+function maybeNotifyGem(row) {
+  if (!LIVE_FEED.notifyLowRisk || !row.gem) return;
+  void withLock(GEM_NOTIFIED_KEY, async () => {
+    const d = await chrome.storage.local.get(GEM_NOTIFIED_KEY);
+    const seen = Array.isArray(d[GEM_NOTIFIED_KEY]) ? d[GEM_NOTIFIED_KEY] : [];
+    if (seen.includes(row.address)) return;
+    await chrome.storage.local.set({ [GEM_NOTIFIED_KEY]: [...seen, row.address].slice(-500) });
+    const sym = row.symbol ?? `${row.address.slice(0, 4)}\u2026${row.address.slice(-4)}`;
+    chrome.notifications.create(`ck-${row.address}`, {
+      type: "basic",
+      iconUrl: ICON_URL,
+      // King Grade only — one number, higher = better.
+      title: `\u{1F48E} ${sym} \u2014 King Grade ${row.grade ?? "?"}% ${gradeLabel(row.grade)}`,
+      message: "Graduated, LP secured, no whale wallet, creator screened. Still speculative \u2014 research it yourself. Click to open on GMGN."
+    });
   });
 }
 chrome.notifications?.onClicked.addListener((id) => {
@@ -3691,7 +3656,7 @@ async function analyzeToken(address, force, rawGmgn, lite = false) {
   if (!BASE58_RE4.test(address)) {
     return { ok: false, error: "Not a valid Solana address." };
   }
-  const cached = cache.get(address);
+  const cached = cache2.get(address);
   if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS && (!cached.lite || lite)) {
     return { ok: true, analysis: cached.analysis, risk: cached.risk, quality: cached.quality, mock: MOCK_MODE };
   }
@@ -3703,195 +3668,52 @@ async function analyzeToken(address, force, rawGmgn, lite = false) {
 }
 async function doAnalyze(address, rawGmgn, lite = false, force = false) {
   try {
-    const gmgnPromise = !MOCK_MODE && rawGmgn ? Promise.resolve(parseGmgn(rawGmgn)) : lite && !MOCK_MODE ? Promise.resolve(emptyGmgnData()) : fetchGmgnData(address);
-    const pumpfun = await fetchPumpfunData(address, force);
-    const [gmgn, solana, audit, dexMarket] = await Promise.all([
-      gmgnPromise,
-      fetchSolanaData(address, lite, pumpfun.bondingCurveAccounts, pumpfun.creator, pumpfun.bondingCurveComplete, force),
-      // RugCheck = LP lock status off gmgn.ai. Full scans only: one more
-      // rate-limited call per coin would stall the lite feed sweep.
-      lite ? Promise.resolve({ ...EMPTY_AUDIT, status: "disabled" }) : rugcheckAdapter.fetchAudit(address, pumpfun.bondingCurveAccounts, pumpfun.creator),
-      // Always fetched: served from the sweep's batch cache for lite scans, so
-      // rug/dump detection runs on EVERY coin, not just the ones you open.
-      fetchDexscreenerToken(address, force)
-      // forced scans bypass the 60s market cache
-    ]);
-    let deployerHist = lite ? await nullDeployerAdapter.fetchDeployerHistory(address, pumpfun.creator) : await pumpfunDeployerAdapter.fetchDeployerHistory(address, pumpfun.creator);
-    deployerHist = await applyCreatorMemory(pumpfun.creator, deployerHist);
-    const sellQuote = lite || gmgn.isHoneypot !== null || gmgn.sellSlippagePct !== null ? null : await fetchSellQuote(
-      address,
-      dexMarket?.priceUsd ?? gmgn.priceEur ?? pumpfun.priceEur,
-      solana.decimals,
-      EXIT_REALITY.referencePositionUsd
-    );
-    const analysis = mergeSources(address, gmgn, solana, pumpfun, audit, deployerHist.deployer, dexMarket, sellQuote, {
-      gmgn: gmgn.status,
-      solana: solana.status,
-      pumpfun: pumpfun.status,
-      rugcheck: audit.status,
-      deployer: deployerHist.status
-    });
-    if (DEBUG) {
-      console.log("[CRYPTO-KING] merged analysis", address, {
-        market: analysis.market,
-        pumpfunMcap: pumpfun.marketCapEur,
-        dexMarket,
-        mint: analysis.mint,
-        holders: analysis.holders
-      });
+    if (MOCK_MODE) {
+      const analysis2 = fixtureForAddress(address);
+      return { ok: true, analysis: analysis2, risk: scoreToken(analysis2), quality: scoreQuality(analysis2), mock: true };
     }
+    if (lite) {
+      const j = await jupBatched(address);
+      if (j) {
+        const entry = liteEntry(j);
+        cache2.set(address, entry);
+        return { ok: true, analysis: entry.analysis, risk: entry.risk, quality: entry.quality, mock: false };
+      }
+    }
+    const jup = await getJupToken(address, force);
+    const [solana, audit, dex] = await Promise.all([
+      fetchSolanaData(address, jup?.dev ?? null, force),
+      rugcheckAdapter.fetchAudit(address, jup?.dev ?? null),
+      fetchDexscreenerToken(address, force)
+      // socials + which venue the pool is on
+    ]);
+    const gmgn = rawGmgn ? parseGmgn(rawGmgn) : emptyGmgnData();
+    const sellQuote = gmgn.isHoneypot !== null || gmgn.sellSlippagePct !== null ? null : await fetchSellQuote(address, jup?.priceUsd ?? dex?.priceUsd ?? gmgn.priceEur, solana.decimals ?? jup?.decimals ?? null, EXIT_REALITY.referencePositionUsd);
+    const analysis = mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote });
+    if (DEBUG) console.log("[CRYPTO-KING] merged analysis", address, { analysis, jup, dex, audit });
     const risk = scoreToken(analysis);
     const quality = scoreQuality(analysis);
-    cache.set(address, { analysis, risk, quality, at: Date.now(), lite });
-    if (!lite) {
-      await saveRecent(analysis, risk, quality);
-      await recordPrediction(analysis, computeKingGrade(analysis, risk, quality).grade, assessRugPotential(analysis, risk).verdict);
-    }
-    return { ok: true, analysis, risk, quality, mock: MOCK_MODE };
+    if (cache2.size > 1500) cache2.clear();
+    cache2.set(address, { analysis, risk, quality, at: Date.now(), lite: false });
+    await saveRecent(analysis, risk, quality);
+    await recordPrediction(analysis, computeKingGrade(analysis, risk, quality).grade, assessRugPotential(analysis, risk).verdict);
+    return { ok: true, analysis, risk, quality, mock: false };
   } catch (err) {
     console.error("[CRYPTO-KING] analysis failed:", err);
     return { ok: false, error: "Analysis failed \u2014 data unavailable." };
   }
 }
-function mergeSources(address, gmgn, solana, pumpfun, audit, deployer, dexMarket, sellQuote, sources) {
-  let mint = solana.mint;
-  const auditHasAuth = audit.mintAuthorityActive !== null || audit.freezeAuthorityActive !== null;
-  if (!mint && (auditHasAuth || gmgn.mintRenounced !== null || gmgn.freezeRenounced !== null || gmgn.taxBps !== null)) {
-    mint = {
-      mintAuthorityActive: audit.mintAuthorityActive ?? (gmgn.mintRenounced === null ? null : !gmgn.mintRenounced),
-      freezeAuthorityActive: audit.freezeAuthorityActive ?? (gmgn.freezeRenounced !== null ? !gmgn.freezeRenounced : gmgn.isBlacklist === true ? true : null),
-      metadataMutable: audit.metadataMutable,
-      isToken2022: pumpfun.isToken2022,
-      transferFeeBps: gmgn.taxBps,
-      feeAuthorityActive: gmgn.feeAuthorityActive,
-      // Extension traps need the on-chain mint account; unknown via GMGN alone.
-      permanentDelegateActive: null,
-      transferHookActive: null,
-      defaultAccountFrozen: null,
-      nonTransferable: null
-    };
-  } else if (mint) {
-    mint = {
-      ...mint,
-      // Mutability needs a DAS RPC (Helius) — RugCheck reads it keylessly.
-      metadataMutable: mint.metadataMutable ?? audit.metadataMutable,
-      transferFeeBps: mint.transferFeeBps ?? gmgn.taxBps,
-      feeAuthorityActive: mint.feeAuthorityActive ?? gmgn.feeAuthorityActive,
-      isToken2022: mint.isToken2022 ?? pumpfun.isToken2022
-    };
-  }
-  const sh = solana.holders;
-  const ah = audit.holders;
-  const holders = sh || ah || gmgn.top10Pct !== null || gmgn.holderCount !== null ? {
-    holderCount: gmgn.holderCount ?? ah?.holderCount ?? sh?.holderCount ?? null,
-    top5Pct: sh?.top5Pct ?? ah?.top5Pct ?? null,
-    top10Pct: sh?.top10Pct ?? ah?.top10Pct ?? gmgn.top10Pct,
-    largestNonLpWalletPct: sh?.largestNonLpWalletPct ?? ah?.largestNonLpWalletPct ?? null,
-    bundledLaunchPct: sh?.bundledLaunchPct ?? ah?.bundledLaunchPct ?? gmgn.sniperHoldPct,
-    smartMoneyPct: sh?.smartMoneyPct ?? null,
-    devHoldsPct: sh?.devHoldsPct ?? ah?.devHoldsPct ?? null
-  } : null;
-  const lpStatus = resolveLpStatus({
-    gmgn: gmgn.lpStatus,
-    pumpGraduated: pumpfun.status === "ok" ? pumpfun.bondingCurveComplete : null,
-    deepestDexId: dexMarket?.dexId ?? null,
-    audit: audit.lpStatus
+var jupWaiting = [];
+function jupBatched(mint) {
+  return new Promise((done) => {
+    jupWaiting.push({ mint, done });
+    if (jupWaiting.length > 1) return;
+    setTimeout(() => {
+      const batch = jupWaiting;
+      jupWaiting = [];
+      void primeJupTokens(batch.map((b) => b.mint)).finally(() => batch.forEach((b) => b.done(peekJupToken(b.mint) ?? null)));
+    }, 200);
   });
-  const sellSimulation = gmgn.isHoneypot === true ? { ok: false, slippagePct: gmgn.sellSlippagePct } : gmgn.sellSlippagePct !== null ? { ok: true, slippagePct: gmgn.sellSlippagePct } : sellQuote !== null ? { ok: true, slippagePct: sellQuote.priceImpactPct } : gmgn.isHoneypot === false ? { ok: true, slippagePct: null } : null;
-  const hasMarket = dexMarket !== null || gmgn.marketCapEur !== null || gmgn.liquidityEur !== null || pumpfun.marketCapEur !== null || lpStatus !== "unknown";
-  const market = hasMarket ? {
-    priceEur: dexMarket?.priceUsd ?? gmgn.priceEur ?? pumpfun.priceEur,
-    marketCapEur: dexMarket?.marketCapUsd ?? gmgn.marketCapEur ?? pumpfun.marketCapEur,
-    liquidityEur: dexMarket?.liquidityUsd ?? gmgn.liquidityEur,
-    volume24hEur: dexMarket?.volume24hUsd ?? gmgn.volume24hEur,
-    lpStatus,
-    sellSimulation,
-    priceChange1h: dexMarket?.priceChange1h ?? null,
-    priceChange6h: dexMarket?.priceChange6h ?? null,
-    priceChange24h: dexMarket?.priceChange24h ?? null,
-    buys1h: dexMarket?.buys1h ?? null,
-    sells1h: dexMarket?.sells1h ?? null
-  } : null;
-  const behavior = gmgn.behavior ?? (pumpfun.isBanned === true ? {
-    volumeSpikeFlatPrice: null,
-    manySmallBuysOneHugeSell: null,
-    mcapSpikeNoOrganicVolume: null,
-    deployerLinkedSelling: null,
-    abnormalEarlyVolume: null
-  } : null);
-  const symbol = gmgn.symbol ?? pumpfun.symbol ?? dexMarket?.symbol ?? null;
-  const name = gmgn.name ?? pumpfun.name ?? dexMarket?.name ?? null;
-  return {
-    identity: {
-      address,
-      symbol,
-      name,
-      chain: "sol",
-      ageMinutes: gmgn.ageMinutes ?? pumpfun.ageMinutes,
-      logoUri: null
-    },
-    narratives: matchNarratives(name, symbol),
-    mint,
-    holders,
-    market,
-    behavior,
-    deployer,
-    socials: gmgn.socials ?? pumpfun.socials,
-    smartMoney: gmgn.smartMoney,
-    audit: audit.status === "ok" ? { rugged: audit.rugged, flags: audit.externalFlags.slice(0, 8) } : null,
-    // Only attest launch-platform facts from a live pump.fun response — the
-    // mock path stays null so the fixture walkthrough arithmetic holds exactly.
-    // pump.fun's own data when we have it; otherwise, if DexScreener shows the
-    // coin trading ON a launchpad curve, still record that it's on the curve —
-    // so the curve rules (grade ceiling, dev-dump window) apply even when the
-    // pump.fun lookup failed, instead of the coin passing as an ordinary token.
-    launch: pumpfun.status === "ok" ? {
-      platform: "pumpfun",
-      bondingCurveComplete: pumpfun.bondingCurveComplete,
-      bannedOnPlatform: pumpfun.isBanned,
-      replyCount: pumpfun.replyCount,
-      curveProgressPct: pumpfun.curveProgressPct,
-      athRatio: pumpfun.athRatio,
-      kingOfTheHill: pumpfun.kingOfTheHill
-    } : dexMarket?.dexId && onLaunchCurve(null, dexMarket.dexId) ? { platform: dexMarket.dexId === "pumpfun" ? "pumpfun" : null, bondingCurveComplete: false, bannedOnPlatform: null, replyCount: null } : null,
-    sources,
-    fetchedAt: Date.now()
-  };
-}
-var CREATORS_KEY = "ck:creators";
-async function applyCreatorMemory(creator, hist) {
-  if (!creator) return hist;
-  const data = await chrome.storage.local.get(CREATORS_KEY);
-  const memory = data[CREATORS_KEY] ?? {};
-  const d = hist.deployer;
-  if (hist.status === "ok" && d && d.priorLaunches !== null) {
-    memory[creator] = {
-      launches: d.priorLaunches,
-      dead: d.priorDeadLaunches ?? 0,
-      graduated: d.graduatedLaunches ?? 0,
-      lastSeen: Date.now()
-    };
-    const keys = Object.keys(memory);
-    if (keys.length > 500) {
-      keys.sort((a, b) => memory[a].lastSeen - memory[b].lastSeen).slice(0, keys.length - 500).forEach((k) => delete memory[k]);
-    }
-    await chrome.storage.local.set({ [CREATORS_KEY]: memory });
-    return hist;
-  }
-  const known2 = memory[creator];
-  if (known2) {
-    return {
-      status: "partial",
-      deployer: {
-        priorRugs: null,
-        fundingSource: "unknown",
-        priorLaunches: known2.launches,
-        priorDeadLaunches: known2.dead,
-        graduatedLaunches: known2.graduated
-      }
-    };
-  }
-  return hist;
 }
 var locks = /* @__PURE__ */ new Map();
 function withLock(key, fn) {
@@ -3932,7 +3754,7 @@ async function watchToken(address, symbol) {
   }
   const res = await analyzeToken(address, false);
   if (!res.ok) return { ok: false, error: res.error };
-  const entry = cache.get(address);
+  const entry = cache2.get(address);
   if (!entry) return { ok: false, error: "Scan failed \u2014 cannot watch." };
   const snap = snapshotOf(entry);
   const coin = {
@@ -3974,7 +3796,7 @@ async function sweepWatchlist() {
       true
     );
     if (!res.ok) continue;
-    const entry = cache.get(coin.address);
+    const entry = cache2.get(coin.address);
     if (entry) fresh.set(coin.address, snapshotOf(entry));
   }
   if (fresh.size === 0) return;
@@ -4018,13 +3840,15 @@ function ensureWatchAlarm() {
 }
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "ck-watch") {
-    void sweepWatchlist();
-    void recheckLedger();
-    void recheckLhLedger();
+    void keepAlive(async () => {
+      await sweepWatchlist();
+      await recheckLedger();
+      await recheckLhLedger();
+    });
   } else if (alarm.name === "ck-radar") {
-    void runRadarSweep();
+    void keepAlive(runRadarSweep);
   } else if (alarm.name === "ck-gems") {
-    void runGemTick();
+    void keepAlive(runGemTick);
     if (Date.now() - lastFeedSweepAt > 55e3) void getLiveFeed();
   }
 });
@@ -4065,32 +3889,17 @@ async function recordPrediction(analysis, grade, rugVerdict) {
 async function recheckLedger() {
   if (!OUTCOME_LEDGER.enabled || MOCK_MODE) return;
   const dueAt = Date.now() - OUTCOME_LEDGER.recheckAfterHours * 36e5;
-  const due = (await loadLedger()).filter((e) => !e.outcome && e.gradedAt <= dueAt).slice(0, 5);
-  if (due.length === 0) return;
+  const due2 = (await loadLedger()).filter((e) => !e.outcome && e.gradedAt <= dueAt).slice(0, 99);
+  if (due2.length === 0) return;
   const results = /* @__PURE__ */ new Map();
-  for (const entry of due) {
-    const r = await lookupDexscreenerToken(entry.address);
-    if (r.status === "error") continue;
-    let nowMcap;
-    let isDead;
-    if (r.market) {
-      nowMcap = r.market.marketCapUsd;
-      isDead = assessLiveState(marketFromDex(r.market)).state === "DEAD";
-    } else {
-      const pump = await fetchPumpfunData(entry.address);
-      if (pump.marketCapEur !== null) {
-        nowMcap = pump.marketCapEur;
-        isDead = false;
-      } else {
-        if (entry.gradedAt > Date.now() - OUTCOME_LEDGER.recheckAfterHours * 3 * 36e5) continue;
-        isDead = true;
-        nowMcap = null;
-      }
-    }
+  const measured = await measureNow(due2.map((e) => e.address));
+  for (const entry of due2) {
+    const m = measured.get(entry.address);
+    if (!m) continue;
     results.set(entry.address, {
       checkedAt: Date.now(),
-      finalMcap: nowMcap,
-      outcome: classifyOutcome(entry.baselineMcap, nowMcap, isDead)
+      finalMcap: m.mcap,
+      outcome: classifyOutcome(entry.baselineMcap, m.mcap, m.dead)
     });
   }
   if (results.size === 0) return;
@@ -4103,23 +3912,28 @@ async function recheckLedger() {
     await chrome.storage.local.set({ [LEDGER_KEY]: ledger });
   });
 }
-function marketFromDex(dex) {
-  return {
-    priceEur: dex.priceUsd,
-    marketCapEur: dex.marketCapUsd,
-    liquidityEur: dex.liquidityUsd,
-    volume24hEur: dex.volume24hUsd,
-    lpStatus: "unknown",
-    sellSimulation: null,
-    priceChange1h: dex.priceChange1h,
-    priceChange6h: dex.priceChange6h,
-    priceChange24h: dex.priceChange24h,
-    buys1h: dex.buys1h,
-    sells1h: dex.sells1h
-  };
+async function measureNow(mints) {
+  const out = /* @__PURE__ */ new Map();
+  const startedAt = Date.now();
+  await primeJupTokens(mints, true);
+  for (const mint of mints) {
+    const j = peekJupToken(mint);
+    if (j === void 0) continue;
+    if (j === null) {
+      out.set(mint, { mcap: null, liquidity: null, holders: null, dead: true });
+      continue;
+    }
+    if (j.at < startedAt) continue;
+    out.set(mint, {
+      mcap: j.marketCapUsd,
+      liquidity: j.liquidityUsd,
+      holders: j.holderCount,
+      dead: assessLiveState(liteEntry(j).analysis.market).state === "DEAD"
+    });
+  }
+  return out;
 }
 var RADAR_KEY = "ck:radar";
-var LH_HIST_KEY = "ck:lh-hist";
 var LH_LEDGER_KEY = "ck:lh-ledger";
 var LH_CACHE_MS = 30 * 6e4;
 var candleCache = /* @__PURE__ */ new Map();
@@ -4174,45 +3988,58 @@ function rememberLaunch(seen, mint, createdMs, symbol) {
   }
   seen.set(mint, { t: createdMs, s: symbol, q: 0 });
 }
+var RADAR_LISTS = [
+  "toptrending/1h",
+  "toporganicscore/6h",
+  "toptrending/6h",
+  "toporganicscore/24h",
+  "toptrending/24h",
+  "toporganicscore/1h",
+  "toptraded/6h",
+  "toptraded/24h"
+];
 async function doRadarSweep() {
   if (!LONG_HOLD.enabled || MOCK_MODE) return;
   const tick = radarTicks++;
   const now2 = Date.now();
   const seen = await loadSeen();
-  for (const p of await fetchNewPools(2)) {
-    if ((p.liquidityUsd ?? 0) >= 15e3) rememberLaunch(seen, p.mint, p.createdMs, p.name);
-  }
-  const hints = /* @__PURE__ */ new Map();
-  if (tick % 3 === 0) {
-    for (const p of await fetchRadarPools()) {
-      hints.set(p.mint, p);
-      rememberLaunch(seen, p.mint, p.createdMs, p.name);
+  const maxAgeMs = LONG_HOLD.radarMaxAgeDays * 864e5;
+  const slot = Math.floor(now2 / 6e4) * 2;
+  for (const i of [slot, slot + 1]) {
+    for (const j of await fetchJupList(RADAR_LISTS[i % RADAR_LISTS.length])) {
+      if (j.createdMs !== null && now2 - j.createdMs <= maxAgeMs && (j.marketCapUsd ?? 0) <= LONG_HOLD.radarMaxMcapUsd * 1.5) {
+        rememberLaunch(seen, j.mint, j.createdMs, j.symbol);
+      }
     }
+  }
+  for (const c of (await loadNursery()).values()) {
+    if ((now2 - c.t) / 864e5 >= LONG_HOLD.radarMinAgeDays * 0.8) rememberLaunch(seen, c.mint, c.t, c.j.symbol);
+  }
+  if (tick % 5 === 0) {
     for (const m of [...await fetchDexscreenerBoostedSolana(), ...await fetchDexscreenerNewSolana(60)]) {
       rememberLaunch(seen, m, null, null);
     }
   }
   const store = await loadRadar();
-  const inWindow = (t) => t === null || (now2 - t) / 864e5 <= LONG_HOLD.radarMaxAgeDays + 1;
-  const rotation = [...seen.entries()].filter(([, v]) => inWindow(v.t) && (v.t === null || now2 - v.t >= (LONG_HOLD.radarMinAgeDays - 0.1) * 864e5)).sort((a, b) => a[1].q - b[1].q).slice(0, 300).map(([m]) => m);
+  const rotation = [...seen.entries()].filter(([, v]) => v.t === null || now2 - v.t <= maxAgeMs && now2 - v.t >= LONG_HOLD.radarMinAgeDays * 864e5).sort((a, b) => a[1].q - b[1].q).slice(0, LONG_HOLD.radarScreenPerTick).map(([m]) => m);
   const batch = [.../* @__PURE__ */ new Set([...store.rows.map((r) => r.address), ...rotation])];
-  await primeDexscreenerTokens(batch);
+  await primeJupTokens(batch);
   const quick = /* @__PURE__ */ new Map();
   for (const mint of batch) {
-    const m = peekDexscreenerToken(mint);
-    if (m === void 0) continue;
+    const j = peekJupToken(mint);
+    if (j === void 0) continue;
     const entry = seen.get(mint);
     if (entry) entry.q = now2;
-    if (m === null) {
-      if (entry && entry.t !== null && now2 - entry.t > 2 * 864e5) seen.delete(mint);
+    if (j === null) {
+      seen.delete(mint);
       continue;
     }
-    const created = m.pairCreatedMs ?? entry?.t ?? null;
+    const created = j.createdMs ?? entry?.t ?? null;
     const ageDays = created !== null ? (now2 - created) / 864e5 : null;
-    if (entry && entry.t === null && created !== null) entry.t = created;
-    const qs = quickScreen(m, ageDays);
-    if (qs.dead || ageDays !== null && ageDays > LONG_HOLD.radarMaxAgeDays) seen.delete(mint);
-    if (qs.pass && ageDays !== null) quick.set(mint, { rank: qs.rank, headline: qs.headline, ageDays, m });
+    if (entry && entry.t === null) entry.t = created;
+    const qs = quickScreen(j, ageDays);
+    if (qs.dead || ageDays === null || ageDays > LONG_HOLD.radarMaxAgeDays) seen.delete(mint);
+    if (qs.pass && ageDays !== null) quick.set(mint, { rank: qs.rank, headline: qs.headline, ageDays, j });
   }
   await saveSeen();
   const prevRows = new Map(store.rows.map((r) => [r.address, r]));
@@ -4223,18 +4050,7 @@ async function doRadarSweep() {
   const deep = /* @__PURE__ */ new Map();
   const autoTrack = [];
   for (const [mint, q] of deepDue) {
-    const hint = hints.get(mint) ?? {
-      mint,
-      pool: q.m.pairAddress ?? "",
-      name: q.m.symbol,
-      createdMs: now2 - q.ageDays * 864e5,
-      liquidityUsd: q.m.liquidityUsd,
-      marketCapUsd: q.m.marketCapUsd,
-      volume24hUsd: q.m.volume24hUsd,
-      buyers24h: null,
-      sellers24h: null
-    };
-    const out = await assessLongHoldFor(mint, hint.pool ? hint : void 0);
+    const out = await assessLongHoldFor(mint);
     if (!out) continue;
     const row = deepRowOf(mint, out, q.rank, q.ageDays);
     deep.set(mint, row);
@@ -4250,17 +4066,17 @@ async function doRadarSweep() {
       const prev = old.get(mint);
       if (d) rows.push(d);
       else if (prev && prev.kind === "deep") {
-        rows.push({ ...prev, rank: q.rank, ageDays: q.ageDays, marketCapUsd: q.m.marketCapUsd, liquidityUsd: q.m.liquidityUsd, checkedAt: now2 });
+        rows.push({ ...prev, rank: q.rank, ageDays: q.ageDays, marketCapUsd: q.j.marketCapUsd, liquidityUsd: q.j.liquidityUsd, checkedAt: now2 });
       } else {
-        rows.push(quickRowOf(mint, q.m, q.rank, q.headline, q.ageDays));
+        rows.push(quickRowOf(mint, q.j, q.rank, q.headline, q.ageDays));
       }
     }
     for (const r of cur.rows) if (!quick.has(r.address) && !batch.includes(r.address) && now2 - r.checkedAt < 20 * 6e4) rows.push(r);
     rows.sort(radarOrder);
-    const notified2 = new Set(cur.notified);
+    const notified = new Set(cur.notified);
     for (const r of deep.values()) {
-      if ((r.verdict === "CANDIDATE" || r.verdict === "STRONG") && !notified2.has(r.address)) {
-        notified2.add(r.address);
+      if ((r.verdict === "CANDIDATE" || r.verdict === "STRONG") && !notified.has(r.address)) {
+        notified.add(r.address);
         toNotify.push(r);
       }
     }
@@ -4269,7 +4085,7 @@ async function doRadarSweep() {
         rows: rows.slice(0, LONG_HOLD.radarMaxRows),
         sweptAt: now2,
         checked: cur.checked + deep.size,
-        notified: [...notified2].slice(-1e3)
+        notified: [...notified].slice(-1e3)
       }
     });
   });
@@ -4339,66 +4155,29 @@ chrome.notifications?.onClicked.addListener((id) => {
 });
 var lhInFlight = /* @__PURE__ */ new Map();
 var lhOutCache = /* @__PURE__ */ new Map();
-function assessLongHoldFor(address, hint, fresh = false) {
+function assessLongHoldFor(address, fresh = false) {
   const pending = lhInFlight.get(address);
   if (pending) return pending;
-  const job = doAssessLongHold(address, hint, fresh).finally(() => lhInFlight.delete(address));
+  const job = doAssessLongHold(address, fresh).finally(() => lhInFlight.delete(address));
   lhInFlight.set(address, job);
   return job;
 }
-var infoCache = /* @__PURE__ */ new Map();
-async function cachedTokenInfo(mint, maxAgeMs = LH_CACHE_MS) {
-  const hit = infoCache.get(mint);
-  if (hit && Date.now() - hit.at < maxAgeMs) return hit.v;
-  const v = await fetchTokenInfo(mint);
-  if (v !== null) {
-    if (infoCache.size > 300) infoCache.clear();
-    infoCache.set(mint, { v, at: Date.now() });
-  }
-  return v;
-}
-async function doAssessLongHold(address, hint, fresh = false) {
+async function doAssessLongHold(address, fresh = false) {
   const hit = lhOutCache.get(address);
-  if (hit && Date.now() - hit.at < LH_CACHE_MS && !hint && !fresh) return hit.out;
+  if (hit && Date.now() - hit.at < LH_CACHE_MS && !fresh) return hit.out;
   const res = await analyzeToken(address, fresh);
   if (!res.ok) return null;
   const { analysis, risk } = res;
   const dex = await fetchDexscreenerToken(address);
-  const pool = hint?.pool ?? dex?.pairAddress ?? null;
-  const [candles, poolStats, info] = await Promise.all([
-    pool ? cachedCandles(pool) : Promise.resolve(null),
-    // Unique buyers/sellers: from the discovery hint if it has them, else the pool.
-    hint && hint.buyers24h !== null ? Promise.resolve(hint) : pool ? fetchPool(pool) : Promise.resolve(null),
-    // Holder counts drive "+N holders/hour" for tracked seeds — refresh faster then.
-    cachedTokenInfo(address, fresh ? 15 * 6e4 : LH_CACHE_MS)
-  ]);
-  const holderCount = analysis.holders?.holderCount ?? info?.holderCount ?? null;
-  const holderHistory = await recordHolderSnapshot(address, holderCount);
-  const ages = [
-    analysis.identity.ageMinutes !== null ? analysis.identity.ageMinutes / 1440 : null,
-    dex?.pairCreatedMs ? (Date.now() - dex.pairCreatedMs) / 864e5 : null,
-    hint?.createdMs ? (Date.now() - hint.createdMs) / 864e5 : null,
-    candles && candles.length ? (Date.now() / 1e3 - candles[0].t) / 86400 : null
-  ].filter((v) => v !== null && Number.isFinite(v) && v >= 0);
-  const ageDays = ages.length ? Math.max(...ages) : null;
-  const so = analysis.socials;
-  const socials = {
-    twitter: Boolean(so?.twitter || info?.twitter),
-    telegram: Boolean(so?.telegram || info?.telegram),
-    website: Boolean(so?.website || info?.website)
-  };
-  const buyers24h = poolStats?.buyers24h ?? null;
-  const sellers24h = poolStats?.sellers24h ?? null;
-  const result = assessLongHold(analysis, risk, { ageDays, candles, buyers24h, sellers24h, holderCount, holderHistory, socials });
+  const pool = dex?.pairAddress ?? null;
+  const onCurve = analysis.launch?.bondingCurveComplete === false;
+  const oldEnough = (analysis.identity.ageMinutes ?? 0) >= LONG_HOLD.minAgeDays * 1440;
+  const candles = pool && !onCurve && oldEnough ? await cachedCandles(pool) : null;
+  const ageDays = analysis.identity.ageMinutes !== null ? analysis.identity.ageMinutes / 1440 : null;
+  const holderCount = analysis.holders?.holderCount ?? null;
+  const result = assessLongHold(analysis, risk, { ageDays, candles });
   const tracked = (await loadGems()).gems.find((g) => g.address === address);
-  const early = assessEarlyGem(analysis, risk, {
-    ageHours: ageDays !== null ? ageDays * 24 : null,
-    buyers24h,
-    sellers24h,
-    holderCount,
-    history: tracked?.snapshots ?? [],
-    socials
-  });
+  const early = assessEarlyGem(analysis, risk, { history: tracked?.snapshots ?? [] });
   const symbol = analysis.identity.symbol;
   const mcap = analysis.market?.marketCapEur ?? null;
   const out = { result, early, symbol, mcap, liq: analysis.market?.liquidityEur ?? null, holderCount, analysis };
@@ -4417,24 +4196,6 @@ async function cachedCandles(pool) {
   }
   return k;
 }
-async function recordHolderSnapshot(mint, holderCount) {
-  return withLock(LH_HIST_KEY, async () => {
-    const d = await chrome.storage.local.get(LH_HIST_KEY);
-    const all = d[LH_HIST_KEY] ?? {};
-    const h = all[mint] ?? [];
-    const last = h[h.length - 1];
-    if (holderCount !== null && holderCount > 0 && (!last || Date.now() - last.at > 6 * 36e5)) {
-      h.push({ at: Date.now(), holderCount });
-      all[mint] = h.slice(-30);
-      const keys = Object.keys(all);
-      if (keys.length > 400) {
-        keys.sort((a, b) => (all[a].at(-1)?.at ?? 0) - (all[b].at(-1)?.at ?? 0)).slice(0, keys.length - 400).forEach((k) => delete all[k]);
-      }
-      await chrome.storage.local.set({ [LH_HIST_KEY]: all });
-    }
-    return all[mint] ?? h;
-  });
-}
 async function loadLhLedger() {
   const d = await chrome.storage.local.get(LH_LEDGER_KEY);
   return Array.isArray(d[LH_LEDGER_KEY]) ? d[LH_LEDGER_KEY] : [];
@@ -4451,20 +4212,20 @@ async function recordLhPrediction(address, symbol, r, mcap) {
 async function recheckLhLedger() {
   if (!LONG_HOLD.enabled || MOCK_MODE) return;
   const ledger = await loadLhLedger();
-  const due = [];
+  const due2 = [];
   for (const e of ledger) {
     for (const day of LONG_HOLD.ledgerCheckDays) {
-      if (!e.outcomes[String(day)] && Date.now() - e.at >= day * 864e5) due.push({ e, day });
+      if (!e.outcomes[String(day)] && Date.now() - e.at >= day * 864e5) due2.push({ e, day });
     }
   }
-  if (due.length === 0) return;
+  if (due2.length === 0) return;
+  const batch = due2.slice(0, 99);
+  const measured = await measureNow(batch.map((d) => d.e.address));
   const results = [];
-  for (const { e, day } of due.slice(0, 5)) {
-    const r = await lookupDexscreenerToken(e.address);
-    if (r.status === "error") continue;
-    const isDead = r.market === null || assessLiveState(marketFromDex(r.market)).state === "DEAD";
-    const mcap = r.market?.marketCapUsd ?? null;
-    results.push({ address: e.address, day, outcome: classifyOutcome(e.baselineMcap, mcap, isDead), mcap });
+  for (const { e, day } of batch) {
+    const m = measured.get(e.address);
+    if (!m) continue;
+    results.push({ address: e.address, day, outcome: classifyOutcome(e.baselineMcap, m.mcap, m.dead), mcap: m.mcap });
   }
   if (results.length === 0) return;
   await withLock(LH_LEDGER_KEY, async () => {
@@ -4501,21 +4262,8 @@ async function getGems() {
   );
   return { ok: true, gems: sorted, portfolio: computeGemPortfolio(gems, EARLY_GEM.reportHorizonsDays) };
 }
-function earlyForFeed(entry) {
-  const a = entry.analysis;
-  const e = assessEarlyGem(a, entry.risk, {
-    ageHours: a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null,
-    buyers24h: null,
-    sellers24h: null,
-    holderCount: a.holders?.holderCount ?? null,
-    history: [],
-    socials: { twitter: Boolean(a.socials?.twitter), telegram: Boolean(a.socials?.telegram), website: Boolean(a.socials?.website) }
-  });
-  return {
-    score: e.score,
-    verdict: e.verdict,
-    headline: e.disqualifiers[0] ?? e.strengths[0] ?? e.concerns[0] ?? null
-  };
+function earlyFor(entry) {
+  return assessEarlyGem(entry.analysis, entry.risk, { history: [] });
 }
 var spotQueue = [];
 var spotConsidered = /* @__PURE__ */ new Map();
@@ -4529,18 +4277,7 @@ function queueSeedCandidates(entries) {
     if (seen && now2 - seen < 6 * 36e5) return false;
     const mc = entry.analysis.market?.marketCapEur ?? null;
     return mc !== null && mc > 0 && mc <= EARLY_GEM.maxSpotMcapUsd;
-  }).map(({ mint, entry }) => {
-    const a = entry.analysis;
-    const prelim = assessEarlyGem(a, entry.risk, {
-      ageHours: a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null,
-      buyers24h: null,
-      sellers24h: null,
-      holderCount: null,
-      history: [],
-      socials: { twitter: Boolean(a.socials?.twitter), telegram: Boolean(a.socials?.telegram), website: Boolean(a.socials?.website) }
-    });
-    return { mint, prelim };
-  }).filter((x) => x.prelim.verdict !== "REJECT" && (x.prelim.score ?? 0) >= EARLY_GEM.prelimMinScore).sort((a, b) => (b.prelim.score ?? 0) - (a.prelim.score ?? 0)).slice(0, EARLY_GEM.fullChecksPerSweep);
+  }).map(({ mint, entry }) => ({ mint, prelim: earlyFor(entry) })).filter((x) => x.prelim.verdict !== "REJECT" && (x.prelim.score ?? 0) >= EARLY_GEM.prelimMinScore).sort((a, b) => (b.prelim.score ?? 0) - (a.prelim.score ?? 0)).slice(0, EARLY_GEM.fullChecksPerSweep);
   for (const p of picks) {
     spotConsidered.set(p.mint, now2);
     spotQueue.push(p.mint);
@@ -4640,12 +4377,14 @@ async function doGemTick() {
   if (!EARLY_GEM.enabled || MOCK_MODE) return;
   const now2 = Date.now();
   const { gems } = await loadGems();
-  const due = gems.filter((g) => g.nextCheckAt <= now2).filter((g) => g.status === "ACTIVE" || now2 - g.spottedAt < EARLY_GEM.followDroppedDays * 864e5).sort((a, b) => a.nextCheckAt - b.nextCheckAt).slice(0, EARLY_GEM.checksPerTick);
+  const due2 = gems.filter((g) => g.nextCheckAt <= now2).filter((g) => g.status === "ACTIVE" || now2 - g.spottedAt < EARLY_GEM.followDroppedDays * 864e5).sort((a, b) => a.nextCheckAt - b.nextCheckAt).slice(0, EARLY_GEM.checksPerTick);
+  const droppedNow = await measureNow(due2.filter((g) => g.status === "DROPPED").map((g) => g.address));
   const updates = /* @__PURE__ */ new Map();
   const notes = [];
-  for (const g of due) {
+  for (const g of due2) {
     if (g.status === "DROPPED") {
-      const snap = await priceOnlySnapshot(g.address);
+      const m = droppedNow.get(g.address);
+      const snap = m ? { at: Date.now(), mcap: m.mcap, holders: m.holders, liquidity: m.liquidity, score: null, dead: m.dead } : null;
       updates.set(g.address, (cur) => {
         if (snap) pushSnap(cur, snap);
         cur.nextCheckAt = Date.now() + EARLY_GEM.recheckMinutes.DROPPED * 6e4;
@@ -4654,7 +4393,6 @@ async function doGemTick() {
     }
     const out = await assessLongHoldFor(
       g.address,
-      void 0,
       /*fresh*/
       true
     );
@@ -4742,23 +4480,6 @@ function snapOf(out) {
     score: out.early.stage === "ROOTED" ? out.result.score : out.early.score,
     dead: assessLiveState(out.analysis.market).state === "DEAD"
   };
-}
-async function priceOnlySnapshot(mint) {
-  const r = await lookupDexscreenerToken(mint);
-  if (r.status === "error") return null;
-  if (r.market) {
-    return {
-      at: Date.now(),
-      mcap: r.market.marketCapUsd,
-      holders: null,
-      liquidity: r.market.liquidityUsd,
-      score: null,
-      dead: assessLiveState(marketFromDex(r.market)).state === "DEAD"
-    };
-  }
-  const pump = await fetchPumpfunData(mint);
-  if (pump.marketCapEur === null) return null;
-  return { at: Date.now(), mcap: pump.marketCapEur, holders: null, liquidity: null, score: null, dead: false };
 }
 function pushSnap(g, s) {
   g.snapshots.push(s);

@@ -63,6 +63,16 @@ export interface DexTokenMarket {
   pairAddress: string | null;
   /** Venue of the deepest pool ("pumpswap", "raydium", "meteora", …). */
   dexId: string | null;
+  website: string | null;
+  twitter: string | null;
+  telegram: string | null;
+}
+
+/** info.websites = [{url}], info.socials = [{type, url}]. */
+function linkOf(list: unknown, type: string | null): string | null {
+  if (!Array.isArray(list)) return null;
+  const hit = type === null ? list[0] : list.find((x) => asString(pick(x, ['type'])) === type);
+  return asString(pick(hit, ['url']));
 }
 
 /** Map one DexScreener pair object → our market shape. */
@@ -83,6 +93,9 @@ function toMarket(best: unknown): DexTokenMarket {
     pairCreatedMs: asNumber(pick(best, ['pairCreatedAt'])),
     pairAddress: asString(pick(best, ['pairAddress'])),
     dexId: asString(pick(best, ['dexId'])),
+    website: linkOf(pick(best, ['info.websites']), null),
+    twitter: linkOf(pick(best, ['info.socials']), 'twitter'),
+    telegram: linkOf(pick(best, ['info.socials']), 'telegram'),
   };
 }
 

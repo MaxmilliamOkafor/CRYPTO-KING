@@ -16,6 +16,8 @@
  * token-account owner, and only System-Program-owned owners count as holders.
  */
 
+import { isWalletAddress } from './ed25519.ts';
+
 export const SYSTEM_PROGRAM = '11111111111111111111111111111111';
 
 export interface TopAccount {
@@ -42,6 +44,9 @@ export function classifyHolder(acc: TopAccount, burnAddresses: Set<string>, know
   if (acc.owner !== null && burnAddresses.has(acc.owner)) return 'burn';
   if (acc.owner !== null && knownPoolOwners.has(acc.owner)) return 'program';
   if (acc.ownerProgram !== null && acc.ownerProgram !== SYSTEM_PROGRAM) return 'program';
+  // Some vault authorities have no account data at all; an off-curve address
+  // still proves nobody holds a key to it (lib/ed25519.ts).
+  if (acc.owner !== null && isWalletAddress(acc.owner) === false) return 'program';
   return 'wallet';
 }
 

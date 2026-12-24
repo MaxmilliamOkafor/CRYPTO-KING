@@ -1,21 +1,10 @@
 // config.ts
 var LIVE_FEED = {
   enabled: true,
-  /** How many newest coins to pull from the source each poll. */
-  fetchCount: 80,
-  /**
-   * Max NEW coins to risk-scan per poll. Feed scans are LITE — one RPC call
-   * (mint/freeze authority, the top rug check) + pump.fun. The default is tuned
-   * to move fast on the public RPC without tripping its rate limit; with a
-   * Helius key (see SOLANA.rpcUrl) push this to 30–50 for a real firehose.
-   */
-  scanBudgetPerPoll: 14,
-  /** Parallel lite scans per poll (per-host rate limiter still applies). */
-  scanConcurrency: 4,
-  /** Panel auto-refresh / poll interval in ms. Lower = catch launches sooner
-   *  (newest coins are scanned first each poll). 6s is aggressive but safe on
-   *  the public RPC with lite scans; drop to 3–4s once you add a Helius key. */
-  pollIntervalMs: 6e3,
+  /** Panel refresh / sweep interval. Each sweep pulls the ~30 newest launches
+   *  (about 45 a minute are created) and re-checks up to 198 watched ones in
+   *  two batched requests, so nothing is missed and the free limit holds. */
+  pollIntervalMs: 1e4,
   /** Drop coins older than this many minutes from the feed (keep it "fresh launches"). */
   maxAgeMinutes: 180,
   /** Feed cache size. */
@@ -44,6 +33,12 @@ var LIVE_FEED = {
    */
   safeMinGrade: 40
 };
+var ACTIVITY = {
+  churnVolLiq: 20,
+  extremeVolLiq: 150,
+  fakeMaxPeople: 4,
+  realMinPeople: 15
+};
 var CACHE_TTL_MS = 5 * 6e4;
 var LIMITS = {
   transferFeeHighBps: 1e3,
@@ -58,17 +53,17 @@ var LIMITS = {
   // "looks distributed but is effectively concentrated"
   bundledPct: 20,
   thinLiquidityEur: 5e4,
-  thinLiqMcapEur: 5e5,
+  thinLiqMcapEur: 15e5,
   microMcapEur: 5e4,
   youngAgeMinutes: 30,
   smartMoneyStrongWallets: 3,
-  serialMinLaunches: 3,
+  serialMinLaunches: 10,
   // serial-deployer factor needs at least this many prior coins…
-  serialDeadRatio: 0.7,
+  serialDeadRatio: 0.9,
   // …with at least this share dead/abandoned
   earlyWhalePct: 5,
   // % of TOTAL supply in one non-curve wallet while still on the curve
-  earlyTop10Pct: 15,
+  earlyTop10Pct: 32,
   // % of TOTAL supply in top-10 non-curve wallets while on the curve
   devHoldsPct: 5
   // creator holdings at/above this % → devHoldingsHigh risk
@@ -194,6 +189,24 @@ function assessExitReality(market, mint, t = EXIT_REALITY) {
   return { maxGentleUsd, maxToleratedUsd, refPositionImpactPct, transferFeePct: feePct, note };
 }
 
+// lib/activity.ts
+function assessFlow(volume24h, liquidity, a, t = ACTIVITY) {
+  const volLiq = volume24h !== null && liquidity ? volume24h / liquidity : null;
+  const people = a?.organicBuyers24h ?? null;
+  if (volLiq !== null && volLiq > t.churnVolLiq && people !== null && people < t.fakeMaxPeople) {
+    return {
+      verdict: "fake",
+      volLiq,
+      note: `Volume is ${Math.round(volLiq)}\xD7 its liquidity but only ${people} real ${people === 1 ? "person" : "people"} bought in 24h \u2014 bots trading with themselves.`
+    };
+  }
+  if (volLiq !== null && people === null && volLiq > t.extremeVolLiq) {
+    return { verdict: "fake", volLiq, note: `Volume is ${Math.round(volLiq)}\xD7 its liquidity \u2014 almost certainly wash-traded.` };
+  }
+  if (people === null) return { verdict: "unknown", volLiq, note: null };
+  return people >= t.realMinPeople ? { verdict: "real", volLiq, note: null } : { verdict: "thin", volLiq, note: null };
+}
+
 // lib/liveState.ts
 function assessLiveState(market, t = LIVE_STATE) {
   if (!market) return { state: "UNKNOWN", reasons: ["No market data."] };
@@ -270,6 +283,12 @@ function gemBackgroundCheck(a, risk, quality) {
     }
   }
   if (a.market?.sellSimulation?.ok === false) blockers.push("Simulated sell FAILS \u2014 honeypot.");
+  if (a.suspicious === true) blockers.push("Flagged as suspicious by Jupiter.");
+  if (a.audit?.rugged === true) blockers.push("Marked as RUGGED by RugCheck.");
+  if (a.launch?.mayhem === true) blockers.push("Mayhem mode is running \u2014 the platform's bot is moving the price.");
+  if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push("Dev is a serial launcher of coins that never graduate.");
+  const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
+  if (flow.verdict === "fake") blockers.push(flow.note);
   if (GEM_CRITERIA.requireGraduated && a.launch?.bondingCurveComplete === false) {
     blockers.push("Still on the bonding curve \u2014 dev/insiders can dump at any moment.");
   }
@@ -284,7 +303,7 @@ function gemBackgroundCheck(a, risk, quality) {
     blockers.push(`A single wallet holds ${largest.toFixed(1)}% (max ${GEM_CRITERIA.maxLargestWalletPct}% for gem grade).`);
   }
   const dev = a.holders?.devHoldsPct ?? null;
-  if (a.launch?.platform === "pumpfun" && dev === null) {
+  if (a.launch != null && dev === null) {
     blockers.push("Dev wallet holdings not verified yet \u2014 cannot clear it as gem grade.");
   } else if (dev !== null && dev > GEM_CRITERIA.maxLargestWalletPct) {
     blockers.push(`Dev wallet holds ${dev.toFixed(1)}% (max ${GEM_CRITERIA.maxLargestWalletPct}% for gem grade).`);
@@ -295,7 +314,7 @@ function gemBackgroundCheck(a, risk, quality) {
   } else if (live.state === "DUMPING") {
     blockers.push(`Dumping right now: ${live.reasons[0] ?? "price falling hard."}`);
   }
-  if (a.deployer === null || a.deployer.priorLaunches === null && a.launch?.platform === "pumpfun") {
+  if (a.deployer === null || a.deployer.priorLaunches === null && a.launch != null) {
     blockers.push("Creator's launch history not checked yet.");
   }
   return { gem: blockers.length === 0, blockers };
@@ -524,7 +543,7 @@ function initSettings() {
       }
       input.value = "";
       paint(res);
-      msg.textContent = res.hasHelius ? "\u26A1 Turbo ON \u2014 scanning 3\xD7 more coins, faster. Re-scan of everything started." : "Key cleared \u2014 back to the free public RPC.";
+      msg.textContent = res.hasHelius ? "\u26A1 Helius ON \u2014 holders and authorities now also read straight from the blockchain." : "Key cleared \u2014 on-chain checks come from RugCheck.";
       msg.className = "settings-msg ok";
     });
   });

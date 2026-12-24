@@ -207,7 +207,7 @@ function detect(): void {
  */
 async function requestAnalysis(address: string, lite = false): Promise<AnalyzeResponse> {
   let rawGmgn: GmgnRaw | undefined;
-  if (!MOCK_MODE && location.hostname.endsWith('gmgn.ai')) {
+  if (!MOCK_MODE && !lite && location.hostname.endsWith('gmgn.ai')) {
     try {
       rawGmgn = await fetchGmgnRaw(address, lite);
     } catch {
@@ -215,7 +215,7 @@ async function requestAnalysis(address: string, lite = false): Promise<AnalyzeRe
     }
   }
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: 'ANALYZE_TOKEN', address, rawGmgn }, (res: AnalyzeResponse | undefined) => {
+    chrome.runtime.sendMessage({ type: 'ANALYZE_TOKEN', address, rawGmgn, lite }, (res: AnalyzeResponse | undefined) => {
       if (chrome.runtime.lastError || !res) resolve({ ok: false, error: 'Risk data unavailable.' });
       else resolve(res);
     });
@@ -417,6 +417,7 @@ const STYLES = `
   .sort-toggle { color: #7aa2ff; font-size: 10.5px; padding: 1px 6px; border: 1px solid #2c303a; border-radius: 6px; }
   .sort-toggle:hover { border-color: #7aa2ff; }
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
+  .hold { color: #9fb0c8; font-size: 10px; font-weight: 600; }
   .price { color: #6fd08c; font-size: 10px; font-weight: 700; }
   .new-flash { background: #2f6df6; color: #fff; font-size: 8.5px; font-weight: 800; padding: 1px 4px; border-radius: 4px; letter-spacing: .04em; animation: newpulse 1s ease-in-out infinite; }
   @keyframes newpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
@@ -520,7 +521,7 @@ function renderHome(): void {
         <span class="live-dot"></span>
         <span class="t">Live Solana launches — auto-scanning</span>
       </div>
-      <div class="grade-legend"><b>Higher = better on every score.</b> 🌱 = <b>launch score</b> for coins not fully scanned yet (socials, fair launch, curve speed — what's knowable in minute one). 👑 = <b>King Grade</b> after the full audit (click a coin). Never a buy signal.</div>
+      <div class="grade-legend"><b>Higher = better on every score.</b> Every launch on Solana is recorded and re-measured as it ages; the dead ones drop out. 🌱 = <b>launch score</b> from what it has shown so far (holders, real buyers, fair spread, dev's record). 👑 = <b>King Grade</b> after the full check (click a coin). Never a buy signal.</div>
       <div class="live-controls">
         <label class="safe-toggle"><input type="checkbox" class="safe-only" /> best only</label>
         <label class="safe-toggle"><input type="checkbox" class="low-cap" /> low caps only</label>
@@ -939,8 +940,8 @@ async function pollLiveFeed(): Promise<void> {
       const passing = liveRows.filter((r) => !r.insufficientData && passesSafeFilter(r)).length;
       const gems = liveRows.filter(isGem).length;
       setLiveStatus(
-        `🔴 live · ${liveRows.length} scanned · ✅ ${passing} pass${liveSafeOnly ? ' (showing only these)' : ''} · 💎 ${gems} gems` +
-          (res.source === 'mock' ? ' · MOCK' : ''),
+        `🔴 live · ${res.launchesSeen.toLocaleString('en-US')} launches seen · watching ${res.watching} still alive · ✅ ${passing} pass${liveSafeOnly ? ' (shown below)' : ''}` +
+          (gems > 0 ? ` · 💎 ${gems} gem${gems > 1 ? 's' : ''}` : ''),
       );
     }
     refreshGemAlerts();
@@ -1076,9 +1077,10 @@ function updateLiveList(): void {
               <span class="age">${esc(ageShort(r.ageMinutes))}</span>
               ${r.priceUsd !== null ? `<span class="price">${esc(fmtPrice(r.priceUsd))}</span>` : ''}
               ${r.marketCapEur !== null ? `<span class="mcap">${esc(eurShort(r.marketCapEur))}</span>` : ''}
-              ${r.qualityScore !== null && r.qualityScore > 0 ? `<span class="qchip" title="Quality signals — not a profit prediction">Q${r.qualityScore}</span>` : ''}
+              ${r.holderCount !== null ? `<span class="hold" title="Holders">👥 ${r.holderCount.toLocaleString('en-US')}</span>` : ''}
+              ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">⛽ ${Math.round(r.curveProgressPct)}%</span>` : ''}
               ${r.narratives.length > 0 ? `<span class="ntag" title="Narrative tag — informational only, scammers ride trends too">${esc(r.narratives.slice(0, 2).join('·'))}</span>` : ''}
-              ${r.unverified && !r.insufficientData ? '<span class="uv">PARTIAL</span>' : ''}</span>
+              </span>
             <span class="si-reason">${esc(reason)}</span>
           </span>
           ${xIconLink(r.twitter, r.symbol, r.address)}
@@ -1740,14 +1742,7 @@ function paintBadges(mint: string): void {
 
 /** 🌱 launch score from a scan (pure; same model the background uses for the feed). */
 function launchScore(a: TokenAnalysis, risk: RiskResult): InlineResult['early'] {
-  const e = assessEarlyGem(a, risk, {
-    ageHours: a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null,
-    buyers24h: null,
-    sellers24h: null,
-    holderCount: a.holders?.holderCount ?? null,
-    history: [],
-    socials: { twitter: Boolean(a.socials?.twitter), telegram: Boolean(a.socials?.telegram), website: Boolean(a.socials?.website) },
-  });
+  const e = assessEarlyGem(a, risk, { history: [] });
   return { score: e.score, verdict: e.verdict, headline: e.disqualifiers[0] ?? e.strengths[0] ?? e.concerns[0] ?? null };
 }
 

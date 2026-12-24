@@ -38,6 +38,7 @@ import { assessLiveState, LIVE_STATE_META } from '../lib/liveState.ts';
 import { assessRugPotential, RUG_VERDICT_META } from '../lib/rugPotential.ts';
 import { xMonitorQuery, xSearchUrl } from '../lib/twitterClient.ts';
 import { fetchGmgnRaw, type GmgnRaw } from '../lib/gmgnClient.ts';
+import { createLivePane, LIVE_PANE_HTML, LIVE_STYLES, positionForm } from './liveView.ts';
 import type {
   AnalyzeResponse,
   EarlyVerdict,
@@ -433,6 +434,7 @@ const STYLES = `
   .copy:hover { color: #fff; background: #2a2f3e; }
   .copy.copied { color: #6fd08c; }
   .uv { background: #1f2a3f; color: #8fb3ff; border: 1px solid #2e4a7a; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 5px; letter-spacing: .02em; }
+  ${LIVE_STYLES}
 `;
 
 function ensureHost(): ShadowRoot {
@@ -506,7 +508,7 @@ function renderHome(): void {
       <button class="tab" data-tab="picks">🏆 Picks<span class="tab-n" data-n="picks"></span></button>
       <button class="tab" data-tab="live">📡 Launches</button>
       <button class="tab" data-tab="radar">🏔 Radar</button>
-      <button class="tab" data-tab="holds">💼 Holds<span class="tab-n" data-n="holds"></span></button>
+      <button class="tab" data-tab="holds">⚡ My coins<span class="tab-n" data-n="holds"></span></button>
       <button class="tab" data-tab="scan">🔍 Scan</button>
     </div>
 
@@ -535,6 +537,7 @@ function renderHome(): void {
     </div>
 
     <div class="pane" data-pane="holds">
+    ${LIVE_PANE_HTML}
     <div class="scan-section gems-section">
       <div class="scan-head"><span class="t">🌱 Gem tracker — spotted at launch, followed while you hold</span></div>
       <div class="grade-legend">New launches with the strongest early evidence (fair launch, socials, real buyers, clean dev) are spotted <b>while the cap is still low</b>, then re-checked for you: alerts on milestones and the moment the thesis breaks. Most still fail — use small, equal sizes.</div>
@@ -592,6 +595,7 @@ function renderHome(): void {
     homeTab = name;
     body.querySelectorAll<HTMLElement>('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name));
     body.querySelectorAll<HTMLElement>('.pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === name));
+    syncLivePane();
   };
   body.querySelectorAll<HTMLElement>('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab as HomeTab)));
   showTab(homeTab);
@@ -1128,6 +1132,16 @@ function startRadarPoll(): void {
     }
   }, 15_000);
 }
+
+/** The live board only runs while someone can see it. */
+const livePane = createLivePane(
+  () => (view === 'home' && !collapsed ? (shadow?.querySelector<HTMLElement>('[data-pane="holds"]') ?? null) : null),
+  (address) => void analyze(address, true),
+);
+function syncLivePane(): void {
+  livePane.sync(!MOCK_MODE && view === 'home' && !collapsed && homeTab === 'holds' && !document.hidden);
+}
+document.addEventListener('visibilitychange', syncLivePane);
 
 type HomeTab = 'picks' | 'live' | 'radar' | 'holds' | 'scan';
 let homeTab: HomeTab = 'picks';
@@ -1859,15 +1873,17 @@ function render(analysis: TokenAnalysis, risk: RiskResult, quality: QualityResul
     <div class="panel" hidden></div>
     <div class="row" style="margin-top:10px">
       <button class="back-btn">← Scan another token</button>
-      <button class="watch-btn" title="For coins you ALREADY hold: re-scans every few minutes and alerts you if rug conditions develop (LP change, liquidity drop, dev selling, grade collapse)">👁 Holding it? Watch</button>
-    </div>`;
+      <button class="watch-btn" title="For coins you ALREADY hold: re-scans every few minutes and alerts you if rug conditions develop (LP change, liquidity drop, dev selling, grade collapse)">👁 Watch</button>
+      <button class="watch-btn bought-btn" title="Enter what you paid and get exit, profit and dip alerts based on your own entry. Nothing is read from your wallet.">💼 I bought this</button>
+    </div>
+    <div class="bought-slot"></div>`;
 
   body.querySelector('.back-btn')?.addEventListener('click', backToHome);
   const copyBtn = body.querySelector<HTMLButtonElement>('.copy');
   copyBtn?.addEventListener('click', () => copyToClipboard(analysis.identity.address, copyBtn));
   renderXMonitor(body.querySelector<HTMLDivElement>('.x-monitor'), analysis);
   renderLongHold(body.querySelector<HTMLDivElement>('.longhold'), analysis.identity.address, analysis);
-  const watchBtn = body.querySelector<HTMLButtonElement>('.watch-btn');
+  const watchBtn = body.querySelector<HTMLButtonElement>('.watch-btn:not(.bought-btn)');
   watchBtn?.addEventListener('click', () => {
     watchBtn.disabled = true;
     watchBtn.textContent = '👁 setting up…';
@@ -1882,6 +1898,15 @@ function render(analysis: TokenAnalysis, risk: RiskResult, quality: QualityResul
         watchBtn.textContent = '✓ watching — you will be alerted';
       },
     );
+  });
+
+  const boughtBtn = body.querySelector<HTMLButtonElement>('.bought-btn');
+  const boughtSlot = body.querySelector<HTMLDivElement>('.bought-slot');
+  boughtBtn?.addEventListener('click', () => {
+    if (!boughtSlot) return;
+    positionForm(boughtSlot, analysis.identity.address, analysis.identity.symbol, analysis.market?.marketCapEur ?? null, null, (saved) => {
+      boughtSlot.innerHTML = saved ? '<div class="quality-line">✓ Saved. Follow it live under ⚡ My coins.</div>' : '';
+    });
   });
 
   const panel = body.querySelector<HTMLDivElement>('.panel');
@@ -2048,6 +2073,7 @@ function tick(): void {
     // newly loaded coins on an infinite-scroll list. detect() is idempotent.
     detect();
   }
+  syncLivePane(); // also reconnects after Chrome restarts the worker
   // Inline badges sweep runs even while the panel is collapsed — that's the
   // "see it in place while browsing" experience.
   sweepInlineBadges();

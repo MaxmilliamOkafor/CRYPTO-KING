@@ -140,6 +140,8 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     fl.good.push(`Dev has a track record — ${d.graduatedLaunches} of ${d.priorLaunches} earlier coins graduated.`);
   } else fl.bad.push(`Dev launched ${d.priorLaunches.toLocaleString('en-US')} coins before; ${d.graduatedLaunches ?? 0} graduated.`);
 
+  if (a.market?.pricedIn) fl.bad.push(`Its pool is priced in ${a.market.pricedIn}, not SOL: if ${a.market.pricedIn} falls, this coin falls with it.`);
+
   /* ── 3. Real momentum (30): people, not bots ─────────────────────────── */
   const mo = acc(30);
   const prog = L?.curveProgressPct ?? null;

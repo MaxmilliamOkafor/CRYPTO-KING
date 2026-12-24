@@ -91,35 +91,48 @@ const pct = (v: number | null) => (v !== null && v >= 0 && v <= 100 ? v : null);
 function parseStats(x: unknown): JupStats {
   const n = (k: string) => asNumber(pick(x, [k]));
   const sum = (a: number | null, b: number | null) => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
+  // Zero counts are left out of the answer. If the window has trades or traders
+  // at all, a missing sibling IS zero ("9 buys, no sells"), not unknown.
+  const zero = (v: number | null, seen: number | null) => v ?? (seen !== null ? 0 : null);
+  const traders = pos(n('numTraders'));
+  const buys = pos(n('numBuys'));
+  const sells = pos(n('numSells'));
   return {
     priceChange: n('priceChange'),
     holderChange: n('holderChange'),
     volumeUsd: sum(n('buyVolume'), n('sellVolume')),
     organicVolumeUsd: sum(n('buyOrganicVolume'), n('sellOrganicVolume')),
-    buys: pos(n('numBuys')),
-    sells: pos(n('numSells')),
-    traders: pos(n('numTraders')),
+    buys: zero(buys, sells),
+    sells: zero(sells, buys),
+    traders,
     organicBuyers: pos(n('numOrganicBuyers')),
-    netBuyers: n('numNetBuyers'),
+    netBuyers: zero(n('numNetBuyers'), traders),
   };
 }
 
+/** Coins a curve starts with and is left with when it graduates (millions, virtual). */
+const CURVE_START_M = 1073;
+const CURVE_END_M = 279.9;
+
 /**
- * pump.fun bonding-curve progress from the coin's price. The curve is
- * constant-product with 30 virtual SOL × 1.073B virtual tokens and graduates
- * at ~85 real SOL, so price alone fixes how much SOL is in it. Verified
- * on-chain: 1.39 SOL in the curve account vs 1.38 from this formula.
- * Below the launch price → the standard curve doesn't apply → null.
+ * Progress from the coins still in the curve, whatever they are sold FOR.
+ * pump.fun curves are no longer priced only in SOL: of 60 live curves (Dec
+ * 2026), 32 were priced in USDC, ZEC, WBTC, tokenised stocks and others, with
+ * their own starting price. Working from the SOL price read those up to 31
+ * points too high (91% when the chain said 60%). Jupiter's curve "liquidity" is the
+ * value of the coins left, so dividing by the price gives the count itself:
+ * median error 0.2 points against the curve accounts.
  */
-export function curveProgressFromPrice(priceUsd: number | null, solUsd: number | null): number | null {
-  if (priceUsd === null || solUsd === null || priceUsd <= 0 || solUsd <= 0) return null;
-  const realSol = Math.sqrt((priceUsd / solUsd) * 30 * 1.073e9) - 30;
-  if (realSol < -1.5) return null;
-  return Math.min(100, (Math.max(0, realSol) / 85) * 100);
+export function curveProgressFromLiquidity(liquidityUsd: number | null, priceUsd: number | null): number | null {
+  if (liquidityUsd === null || priceUsd === null || liquidityUsd <= 0 || priceUsd <= 0) return null;
+  const leftM = liquidityUsd / priceUsd / 1e6;
+  if (leftM > CURVE_START_M * 1.05 || leftM < CURVE_END_M * 0.95) return null; // not this curve
+  const pctDone = ((30 * CURVE_START_M) / leftM - 30) / 85;
+  return Math.min(100, Math.max(0, pctDone * 100));
 }
 
 /** One Jupiter token object → our shape. Pure; exported for tests. */
-export function parseJupToken(x: unknown, solUsd: number | null, now = Date.now()): JupToken | null {
+export function parseJupToken(x: unknown, now = Date.now()): JupToken | null {
   const mint = asString(pick(x, ['id']));
   if (!mint || !BASE58_RE.test(mint)) return null;
   const launchpad = asString(pick(x, ['launchpad']));
@@ -149,6 +162,7 @@ export function parseJupToken(x: unknown, solUsd: number | null, now = Date.now(
   const rawDev = pct(asNumber(pick(audit, ['devBalancePercentage'])));
   const devPct = rawDev !== null ? unmayhem(rawDev, 0) : rawTop !== null ? 0 : null;
   const priceUsd = pos(asNumber(pick(x, ['usdPrice'])));
+  const liquidityUsd = pos(asNumber(pick(x, ['liquidity'])));
 
   return {
     mint,
@@ -166,7 +180,7 @@ export function parseJupToken(x: unknown, solUsd: number | null, now = Date.now(
     holderCount: pos(asNumber(pick(x, ['holderCount']))),
     priceUsd,
     marketCapUsd: pos(asNumber(pick(x, ['mcap', 'fdv']))),
-    liquidityUsd: pos(asNumber(pick(x, ['liquidity']))),
+    liquidityUsd,
     // Jupiter only ever sends the flag as true; a missing flag with an audit
     // present means the authority is still there.
     mintAuthorityActive: mintOff !== null ? !mintOff : pick(x, ['mintAuthority']) !== undefined ? true : null,
@@ -183,7 +197,7 @@ export function parseJupToken(x: unknown, solUsd: number | null, now = Date.now(
     h6: parseStats(pick(x, ['stats6h'])),
     h24: parseStats(pick(x, ['stats24h'])),
     curveProgressPct:
-      graduated === true ? 100 : launchpad === 'pump.fun' && !mayhem ? curveProgressFromPrice(priceUsd, solUsd) : null,
+      graduated === true ? 100 : launchpad === 'pump.fun' && !mayhem ? curveProgressFromLiquidity(liquidityUsd, priceUsd) : null,
     at: now,
   };
 }
@@ -206,7 +220,6 @@ export function realBuyers(j: JupToken, w: JupStats): number | null {
 const cache = new Map<string, { j: JupToken | null; at: number }>();
 const TTL_MS = 45_000;
 const CACHE_MAX = 3000;
-let solUsd: number | null = null;
 
 /** lite-api is being retired in favour of api.jup.ag — try both, in order. */
 async function jupGet(path: string): Promise<unknown | null> {
@@ -219,12 +232,10 @@ async function jupGet(path: string): Promise<unknown | null> {
 
 function remember(list: unknown): JupToken[] {
   if (!Array.isArray(list)) return [];
-  const sol = list.find((t) => pick(t, ['id']) === SOL_MINT);
-  if (sol) solUsd = asNumber(pick(sol, ['usdPrice'])) ?? solUsd;
   if (cache.size > CACHE_MAX) cache.clear();
   const out: JupToken[] = [];
   for (const x of list) {
-    const j = parseJupToken(x, solUsd);
+    const j = parseJupToken(x);
     if (!j || j.mint === SOL_MINT) continue;
     cache.set(j.mint, { j, at: j.at });
     out.push(j);
@@ -232,7 +243,7 @@ function remember(list: unknown): JupToken[] {
   return out;
 }
 
-/** Batch-load tokens (100 per request, SOL price included). Failures stay uncached. */
+/** Batch-load tokens (100 per request). Failures stay uncached. */
 export async function primeJupTokens(mints: string[], fresh = false): Promise<void> {
   if (MOCK_MODE || !JUPITER.enabled) return;
   const now = Date.now();
@@ -241,9 +252,9 @@ export async function primeJupTokens(mints: string[], fresh = false): Promise<vo
     const hit = cache.get(m);
     return fresh || !hit || now - hit.at > TTL_MS;
   });
-  for (let i = 0; i < need.length; i += 99) {
-    const chunk = need.slice(i, i + 99);
-    const list = await jupGet(`/tokens/v2/search?query=${[SOL_MINT, ...chunk].join(',')}`);
+  for (let i = 0; i < need.length; i += 100) {
+    const chunk = need.slice(i, i + 100);
+    const list = await jupGet(`/tokens/v2/search?query=${chunk.join(',')}`);
     if (!Array.isArray(list)) continue;
     const got = new Set(remember(list).map((j) => j.mint));
     for (const m of chunk) if (!got.has(m)) cache.set(m, { j: null, at: Date.now() }); // a real "not indexed"
@@ -263,7 +274,6 @@ export async function getJupToken(mint: string, fresh = false): Promise<JupToken
 /** The ~30 newest tokens on Solana, seconds old. null = request failed. */
 export async function fetchJupRecent(): Promise<JupToken[] | null> {
   if (MOCK_MODE || !JUPITER.enabled) return null;
-  if (solUsd === null) await primeJupTokens([], true).then(() => jupGet(`/tokens/v2/search?query=${SOL_MINT}`).then(remember));
   const list = await jupGet('/tokens/v2/recent');
   return Array.isArray(list) ? remember(list) : null;
 }
@@ -277,5 +287,4 @@ export async function fetchJupList(list: string): Promise<JupToken[]> {
 /** Test hook. */
 export function resetJupCache(): void {
   cache.clear();
-  solUsd = null;
 }

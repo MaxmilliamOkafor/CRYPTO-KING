@@ -324,6 +324,59 @@ var GEM_CRITERIA = {
   minLiquidityUsd: 7500
   /** Risk score must be at or below LIVE_FEED.notifyMaxScore, quality at or above LIVE_FEED.gemMinQuality. */
 };
+var LIVE = {
+  /** Coins followed live at once: DexScreener answers for 30 per request. */
+  maxCoins: 30,
+  /** Price: one request a second covers every coin (its limit is 300 a minute). */
+  priceEveryMs: 1e3,
+  /** Holders, buyers and the dev's balance, all coins in one request. Shares
+   *  Jupiter's ~60 a minute with the scanner, so it can't run every second. */
+  detailEveryMs: 5e3,
+  /** Sell check for coins the user holds. */
+  sellCheckEveryMs: 6e4,
+  /** Points kept per coin; older ones are thinned to one per 15 seconds. */
+  fineMs: 2 * 6e4,
+  coarseStepMs: 15e3,
+  keepMs: 70 * 6e4,
+  /** The same alert stays quiet this long after firing. */
+  alertQuietMs: 20 * 6e4,
+  /** …and must hold this long before it fires, so one odd tick can't. */
+  alertConfirmMs: 6e3,
+  logMax: 400,
+  /** When each logged alert is compared with the price. */
+  checkAfterMinutes: [15, 60, 360, 1440]
+};
+var SIGNALS = {
+  staleMs: 6 * 6e4,
+  deadLiquidityUsd: 100,
+  devSoldPoints: 1.5,
+  // points of supply…
+  devSoldShare: 0.25,
+  // …and at least this share of what the dev had
+  liquidityWindowMs: 15 * 6e4,
+  minLiquidityUsd: 2e3,
+  liquidityPulledShare: 0.35,
+  holderWindowMs: 12 * 6e4,
+  minHolders: 40,
+  holdersLeavingPct: 8,
+  holdersGrowingPct: 5,
+  highWindowMs: 60 * 6e4,
+  collapsePct: 50,
+  stopLossPct: 35,
+  trailFromMultiple: 1.8,
+  trailPct: 40,
+  fastDropPct: 20,
+  minTrades: 20,
+  sellHeavy: 1.5,
+  profitMultiple: 2,
+  profitSteps: [2, 3, 5, 10, 25, 50, 100],
+  minWatchMs: 9 * 6e4,
+  minNetBuyers: 5,
+  dipMinPct: 20,
+  dipHeldMs: 3 * 6e4,
+  dipBouncePct: 4,
+  chasingPct: 60
+};
 var DISCLAIMER = "Meme coins are extremely speculative and frequently go to zero. This tool reduces some risks; it cannot detect all scams and does not guarantee profits. Only risk money you can afford to lose. Not financial advice.";
 
 // lib/activity.ts
@@ -643,6 +696,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     fl.score += 6;
     fl.good.push(`Dev has a track record \u2014 ${d.graduatedLaunches} of ${d.priorLaunches} earlier coins graduated.`);
   } else fl.bad.push(`Dev launched ${d.priorLaunches.toLocaleString("en-US")} coins before; ${d.graduatedLaunches ?? 0} graduated.`);
+  if (a.market?.pricedIn) fl.bad.push(`Its pool is priced in ${a.market.pricedIn}, not SOL: if ${a.market.pricedIn} falls, this coin falls with it.`);
   const mo = acc(30);
   const prog = L?.curveProgressPct ?? null;
   if (L?.bondingCurveComplete === true) {
@@ -974,10 +1028,11 @@ var COOLDOWN_FAILS_MS = 45e3;
 async function fetchJson(url, init, opts = {}) {
   const host2 = hostOf(url);
   const isRpc = init?.method === "POST";
-  let st = hostState.get(host2);
+  const queue = opts.lane ? `${host2}#${opts.lane}` : host2;
+  let st = hostState.get(queue);
   if (!st) {
     st = { nextAt: 0, chain: Promise.resolve() };
-    hostState.set(host2, st);
+    hostState.set(queue, st);
   }
   const state = st;
   const run = state.chain.then(async () => {
@@ -1293,6 +1348,228 @@ async function call(name, address) {
   if (env.code !== void 0 && env.code !== 0 && env.code !== "0") return null;
   return env.data ?? json;
 }
+
+// lib/signals.ts
+var CALL_META = {
+  EXIT: { label: "\u{1F534} EXIT WARNING", color: "#8a1f1f", text: "#ffffff" },
+  WARN: { label: "\u{1F7E0} CAREFUL", color: "#8a4a10", text: "#ffffff" },
+  PROFIT: { label: "\u{1F4B0} PROFIT ZONE", color: "#b8860b", text: "#1b1b18" },
+  DIP: { label: "\u{1F535} DIP HOLDING", color: "#1f4f8a", text: "#ffffff" },
+  ENTRY: { label: "\u{1F7E2} ENTRY ZONE", color: "#1f6d3f", text: "#ffffff" },
+  CALM: { label: "NOTHING TO DO", color: "#2c303a", text: "#cfd3dc" },
+  WAIT: { label: "WAIT", color: "#2c303a", text: "#9aa1af" }
+};
+
+// content/liveView.ts
+var LIVE_STYLES = `
+  .lv-row { padding: 7px 6px 8px; border-radius: 8px; border: 1px solid transparent; }
+  .lv-row + .lv-row { border-top-color: #232833; }
+  .lv-row.EXIT { border-color: #8a1f1f; background: #221214; }
+  .lv-row.PROFIT { border-color: #8a6a10; background: #211b0e; }
+  .lv-row.ENTRY, .lv-row.DIP { border-color: #24563a; background: #111c17; }
+  .lv-top { display: flex; align-items: center; gap: 7px; }
+  .lv-sym { font-weight: 800; font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+  .lv-sym:hover { text-decoration: underline; }
+  .lv-cap { font-weight: 700; font-size: 12.5px; font-variant-numeric: tabular-nums; border-radius: 5px; padding: 0 4px; transition: background .6s; }
+  .lv-cap.up { background: #1f5a37; transition: none; } .lv-cap.down { background: #6a2323; transition: none; }
+  .lv-move { font-size: 11px; font-variant-numeric: tabular-nums; } .lv-good { color: #6fd08c; } .lv-bad { color: #ff8589; }
+  .lv-spark { margin-left: auto; flex: none; }
+  .lv-call { font-size: 9.5px; font-weight: 800; letter-spacing: .03em; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+  .lv-why { font-size: 11px; color: #cfd3dc; margin-top: 4px; line-height: 1.4; }
+  .lv-facts { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; font-size: 10.5px; color: #9aa1af; font-variant-numeric: tabular-nums; }
+  .lv-pos { margin-top: 4px; font-size: 11.5px; }
+  .lv-bottom { display: flex; align-items: flex-end; gap: 8px; }
+  .lv-btns { display: flex; gap: 5px; margin-left: auto; flex: none; }
+  .lv-btns button, .lv-form button { color: #cfd3dc; font-size: 10.5px; border: 1px solid #333a48; border-radius: 6px; padding: 2px 8px; }
+  .lv-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: #9aa1af; }
+  .lv-form input { width: 84px; background: #1c1f26; color: #e6e8ee; border: 1px solid #333a48; border-radius: 6px; padding: 4px 6px; font: inherit; }
+  .lv-form .lv-err { color: #ff8589; flex-basis: 100%; }
+  .lv-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
+  .lv-alerts div { font-size: 11px; color: #cfd3dc; padding: 2px 0; line-height: 1.4; }
+  .lv-alerts .muted { color: #8a91a0; }
+`;
+var esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+var cap = (v) => v >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : v >= 1e4 ? `$${(v / 1e3).toFixed(1)}k` : v >= 1e3 ? `$${(v / 1e3).toFixed(2)}k` : `$${v.toFixed(0)}`;
+var signed = (v, unit = "%") => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v) >= 100 ? Math.round(Math.abs(v)).toLocaleString("en-US") : Math.abs(v).toFixed(1)}${unit}`;
+var ago = (ms) => ms < 6e4 ? `${Math.max(0, Math.round(ms / 1e3))}s` : ms < 36e5 ? `${Math.round(ms / 6e4)}m` : ms < 864e5 ? `${Math.round(ms / 36e5)}h` : `${Math.round(ms / 864e5)}d`;
+function parseMoney(raw) {
+  const m = raw.trim().replace(/[$,\s]/g, "").match(/^(\d+(?:\.\d+)?)([kmb])?$/i);
+  if (!m) return null;
+  const v = Number(m[1]) * ({ k: 1e3, m: 1e6, b: 1e9 }[(m[2] ?? "").toLowerCase()] ?? 1);
+  return v > 0 ? v : null;
+}
+function positionForm(box, address, symbol, mcapNow, now2, done) {
+  box.innerHTML = `<div class="lv-form">Market cap when you bought <input class="lv-cap-in" value="${now2 ? Math.round(now2.entryMcap) : mcapNow ? Math.round(mcapNow) : ""}" placeholder="45k" />
+    you put in $<input class="lv-amt-in" value="${now2?.amountUsd ?? ""}" placeholder="optional" /><button class="lv-save">Save</button><button class="lv-cancel">Cancel</button><span class="lv-err"></span></div>`;
+  const q = (s) => box.querySelector(s);
+  box.querySelectorAll("input").forEach((i) => ["keydown", "keyup", "keypress"].forEach((k) => i.addEventListener(k, (e) => e.stopPropagation())));
+  q(".lv-cancel").addEventListener("click", () => done(false));
+  q(".lv-save").addEventListener("click", () => {
+    const entryMcap = parseMoney(q(".lv-cap-in").value);
+    const rawAmt = q(".lv-amt-in").value.trim();
+    const amountUsd = rawAmt ? parseMoney(rawAmt) : null;
+    if (entryMcap === null || rawAmt && amountUsd === null) {
+      q(".lv-err").textContent = "Type a number like 45000 or 45k.";
+      return;
+    }
+    chrome.runtime.sendMessage({ type: "SET_POSITION", address, symbol, entryMcap, amountUsd }, (r) => {
+      if (chrome.runtime.lastError || !r?.ok) q(".lv-err").textContent = r && !r.ok ? r.error : "Could not save. Try again.";
+      else done(true);
+    });
+  });
+}
+function sparkSvg(v) {
+  if (v.length < 2) return "";
+  const lo = Math.min(...v);
+  const span = Math.max(...v) - lo || 1;
+  const pts = v.map((y, i) => `${(i / (v.length - 1) * 70).toFixed(1)},${(17 - (y - lo) / span * 16).toFixed(1)}`).join(" ");
+  return `<svg width="70" height="18" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "#6fd08c" : "#ff8589"}" stroke-width="1.5"/></svg>`;
+}
+function factsHtml(c) {
+  const f = [];
+  if (c.holders !== null) {
+    const m = c.holdersMove;
+    f.push(`\u{1F465} ${c.holders.toLocaleString("en-US")}${m ? ` <span class="${m > 0 ? "lv-good" : "lv-bad"}">${m > 0 ? "+" : "\u2212"}${Math.abs(m).toLocaleString("en-US")} in ${c.overMin}m</span>` : ""}`);
+  }
+  if (c.buys !== null && c.sells !== null && c.buys + c.sells > 0) f.push(`5m: <span class="lv-good">${c.buys} buys</span> / <span class="lv-bad">${c.sells} sells</span>`);
+  if (c.devPct !== null) f.push(`dev ${c.devPct < 0.05 ? "holds none" : `holds ${c.devPct.toFixed(1)}%`}`);
+  if (c.curvePct !== null) f.push(`\u26FD curve ${Math.round(c.curvePct)}%`);
+  else if (c.liquidity !== null) f.push(`pool ${cap(c.liquidity)}`);
+  return f.map((x) => `<span>${x}</span>`).join("");
+}
+function posHtml(c) {
+  const p = c.position;
+  if (!p) return "";
+  const x = p.x;
+  const money = p.valueUsd !== null && p.amountUsd !== null ? ` \xB7 $${p.amountUsd.toLocaleString("en-US")} \u2192 <b>$${p.valueUsd.toLocaleString("en-US", { maximumFractionDigits: p.valueUsd < 100 ? 2 : 0 })}</b>` : "";
+  const sell = c.sellImpactPct !== null ? ` \xB7 selling ${p.amountUsd !== null ? "it all" : "$100"} now loses ${c.sellImpactPct.toFixed(1)}% to the pool` : "";
+  return `\u{1F4BC} Bought at ${cap(p.entryMcap)}${x === null ? "" : ` \xB7 <b class="${x >= 1 ? "lv-good" : "lv-bad"}">${x >= 2 ? `${x.toFixed(1)}\xD7` : signed((x - 1) * 100)}</b>`}${money}${sell}`;
+}
+function scoreLine(s) {
+  const what = { EXIT: "exit warnings", WARN: '"careful" alerts', DIP: "dip alerts", ENTRY: "entry alerts" };
+  const down = s.kind === "EXIT" || s.kind === "WARN";
+  return `<div>${s.measured} ${what[s.kind]}: price was ${down ? "lower" : "higher"} an hour later in <b>${s.right}</b> (typical move ${signed(s.medianPct)})</div>`;
+}
+function closedLine(closed) {
+  const known2 = closed.filter((c) => c.exitMcap !== null);
+  if (!known2.length) return "";
+  const money = known2.filter((c) => c.amountUsd !== null);
+  const pnl = money.reduce((t, c) => t + c.amountUsd * (c.exitMcap / c.entryMcap - 1), 0);
+  return `<div class="muted">Finished: ${known2.length} \xB7 ${known2.filter((c) => c.exitMcap > c.entryMcap).length} in profit${money.length ? ` \xB7 about ${pnl >= 0 ? "+" : "\u2212"}$${Math.abs(pnl).toFixed(0)} before fees` : ""}</div>`;
+}
+function createLivePane(getRoot, open) {
+  let port = null;
+  const lastCap = /* @__PURE__ */ new Map();
+  function paint(v) {
+    const root = getRoot();
+    if (!root) return;
+    const list = root.querySelector(".lv-list");
+    const held = v.coins.filter((c) => c.position?.valueUsd != null);
+    const total = held.reduce((t, c) => t + c.position.valueUsd, 0);
+    const paid = held.reduce((t, c) => t + (c.position.amountUsd ?? 0), 0);
+    root.querySelector(".lv-status").innerHTML = v.coins.length ? `<span class="${v.live ? "lv-good" : "lv-bad"}">\u25CF</span> ${v.live ? "Live" : "Waiting for prices"}: ${v.coins.length} coin${v.coins.length === 1 ? "" : "s"}, checked every second${paid ? ` \xB7 yours: $${paid.toFixed(0)} \u2192 <b>$${total.toFixed(0)}</b>` : ""}` : "";
+    if (!v.coins.length) {
+      list.innerHTML = `<div class="scan-empty">No coins followed yet. Open any coin and press "\u{1F441} Watch" or "\u{1F4BC} I bought this", or wait: strong launches are added by themselves.</div>`;
+    } else list.querySelector(".scan-empty")?.remove();
+    const rows = new Map([...list.querySelectorAll(".lv-row")].map((r) => [r.dataset.a, r]));
+    const busy = list.querySelector(".lv-form") !== null;
+    v.coins.forEach((c, i) => {
+      let r = rows.get(c.address);
+      rows.delete(c.address);
+      if (!r) {
+        r = document.createElement("div");
+        r.dataset.a = c.address;
+        r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-cap"></span><span class="lv-move"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
+          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div class="lv-facts"></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
+        const row = r;
+        r.querySelector(".lv-sym").addEventListener("click", () => open(c.address));
+        r.querySelector(".lv-buy").addEventListener("click", () => {
+          const slot = row.querySelector(".lv-slot");
+          const cur = latest.get(c.address);
+          positionForm(slot, c.address, cur?.symbol ?? null, cur?.mcap ?? null, cur?.position ?? null, () => slot.innerHTML = "");
+        });
+        r.querySelector(".lv-sold").addEventListener("click", () => chrome.runtime.sendMessage({ type: "CLOSE_POSITION", address: c.address }, () => void chrome.runtime.lastError));
+      }
+      const set = (sel, html2) => {
+        const el = r.querySelector(sel);
+        if (el.dataset.h !== html2) {
+          el.dataset.h = html2;
+          el.innerHTML = html2;
+        }
+        return el;
+      };
+      const cls = `lv-row ${c.call.kind}`;
+      if (r.className !== cls) r.className = cls;
+      set(".lv-sym", esc(c.symbol ?? `${c.address.slice(0, 4)}\u2026`));
+      const capEl = set(".lv-cap", c.mcap === null ? "\u2014" : cap(c.mcap));
+      capEl.title = c.changedAt ? `Price last moved ${ago(v.at - c.changedAt)} ago` : "";
+      const prev = lastCap.get(c.address);
+      if (c.mcap !== null) {
+        if (prev !== void 0 && prev !== c.mcap) {
+          capEl.classList.add(c.mcap > prev ? "up" : "down");
+          setTimeout(() => capEl.classList.remove("up", "down"), 500);
+        }
+        lastCap.set(c.address, c.mcap);
+      }
+      set(".lv-move", c.move === null ? "" : `<span class="${c.move >= 0 ? "lv-good" : "lv-bad"}">${signed(c.move)} in ${c.overMin}m</span>`);
+      const m = CALL_META[c.call.kind];
+      const call2 = set(".lv-call", esc(m.label));
+      call2.style.background = m.color;
+      call2.style.color = m.text;
+      set(".lv-spark", sparkSvg(c.spark));
+      set(".lv-pos", posHtml(c));
+      set(".lv-why", esc(c.call.reasons.length ? c.call.reasons.join(" ") : c.call.title));
+      set(".lv-facts", factsHtml(c));
+      set(".lv-buy", c.position ? "\u270E" : "\u{1F4BC} I bought");
+      r.querySelector(".lv-sold").style.display = c.position ? "" : "none";
+      latest.set(c.address, c);
+      if (!r.isConnected) list.appendChild(r);
+      if (!busy && list.children[i] !== r) list.insertBefore(r, list.children[i] ?? null);
+    });
+    for (const gone of rows.values()) gone.remove();
+    const alerts = root.querySelector(".lv-alerts");
+    const html = (v.alerts.length ? v.alerts.map((a) => {
+      const h1 = a.after["60"] ?? a.after["15"];
+      const res = typeof h1 === "number" ? ` <span class="${h1 >= 1 ? "lv-good" : "lv-bad"}">\u2192 ${h1 === 0 ? "dead" : signed((h1 - 1) * 100)} after ${typeof a.after["60"] === "number" ? "1h" : "15m"}</span>` : "";
+      return `<div><span class="muted">${ago(v.at - a.at)} ago</span> ${esc(CALL_META[a.kind].label)} <b>${esc(a.symbol ?? a.address.slice(0, 4))}</b> at ${cap(a.mcap)}: ${esc(a.title)}${res}</div>`;
+    }).join("") : `<div class="muted">No alerts yet.</div>`) + (v.score.length ? `<div class="divider">Were they right so far?</div>${v.score.map(scoreLine).join("")}` : "") + closedLine(v.closed);
+    if (alerts.dataset.h !== html) {
+      alerts.dataset.h = html;
+      alerts.innerHTML = html;
+    }
+  }
+  const latest = /* @__PURE__ */ new Map();
+  return {
+    sync(visible) {
+      if (visible && !port) {
+        try {
+          port = chrome.runtime.connect({ name: "ck-live" });
+        } catch {
+          return;
+        }
+        port.onMessage.addListener((v) => paint(v));
+        port.onDisconnect.addListener(() => {
+          void chrome.runtime.lastError;
+          port = null;
+        });
+      } else if (!visible && port) {
+        port.disconnect();
+        port = null;
+      }
+    }
+  };
+}
+var LIVE_PANE_HTML = `
+  <div class="scan-section">
+    <div class="scan-head"><span class="live-dot"></span><span class="t">\u26A1 Your coins, live</span></div>
+    <div class="grade-legend">Price is checked <b>every second</b>, holders, buyers and the dev's coins about every 5 seconds. Each label is a <b>rule with its reasons</b>, not a prediction. Danger always wins over a good-looking price.</div>
+    <div class="lv-status">Connecting\u2026</div>
+    <div class="lv-list"></div>
+  </div>
+  <div class="scan-section">
+    <div class="scan-head"><span class="t">\u{1F514} Alerts, and how they turned out</span></div>
+    <div class="lv-alerts"></div>
+  </div>`;
 
 // content/content.ts
 var BASE582 = "[1-9A-HJ-NP-Za-km-z]{32,44}";
@@ -1618,6 +1895,7 @@ var STYLES = `
   .copy:hover { color: #fff; background: #2a2f3e; }
   .copy.copied { color: #6fd08c; }
   .uv { background: #1f2a3f; color: #8fb3ff; border: 1px solid #2e4a7a; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 5px; letter-spacing: .02em; }
+  ${LIVE_STYLES}
 `;
 function ensureHost() {
   if (host && shadow && document.body.contains(host)) return shadow;
@@ -1681,7 +1959,7 @@ function renderHome() {
       <button class="tab" data-tab="picks">\u{1F3C6} Picks<span class="tab-n" data-n="picks"></span></button>
       <button class="tab" data-tab="live">\u{1F4E1} Launches</button>
       <button class="tab" data-tab="radar">\u{1F3D4} Radar</button>
-      <button class="tab" data-tab="holds">\u{1F4BC} Holds<span class="tab-n" data-n="holds"></span></button>
+      <button class="tab" data-tab="holds">\u26A1 My coins<span class="tab-n" data-n="holds"></span></button>
       <button class="tab" data-tab="scan">\u{1F50D} Scan</button>
     </div>
 
@@ -1710,6 +1988,7 @@ function renderHome() {
     </div>
 
     <div class="pane" data-pane="holds">
+    ${LIVE_PANE_HTML}
     <div class="scan-section gems-section">
       <div class="scan-head"><span class="t">\u{1F331} Gem tracker \u2014 spotted at launch, followed while you hold</span></div>
       <div class="grade-legend">New launches with the strongest early evidence (fair launch, socials, real buyers, clean dev) are spotted <b>while the cap is still low</b>, then re-checked for you: alerts on milestones and the moment the thesis breaks. Most still fail \u2014 use small, equal sizes.</div>
@@ -1741,7 +2020,7 @@ function renderHome() {
         <input type="text" class="scan-input" placeholder="Token mint address or link" spellcheck="false" />
         <button class="scan-btn">Scan</button>
       </div>
-      ${onThisPage ? `<div class="home-note">On this page: <a href="#" class="detected">${esc(short(onThisPage))}</a></div>` : ""}
+      ${onThisPage ? `<div class="home-note">On this page: <a href="#" class="detected">${esc2(short(onThisPage))}</a></div>` : ""}
     </div>
 
     <div class="scan-section">
@@ -1756,11 +2035,12 @@ function renderHome() {
 
     <div class="health" title="Is each data source answering? Green = yes."></div>
     <div class="health-note"></div>
-    <div class="disclaimer">${esc(DISCLAIMER)}</div>`;
+    <div class="disclaimer">${esc2(DISCLAIMER)}</div>`;
   const showTab = (name) => {
     homeTab = name;
     body.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === name));
     body.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
+    syncLivePane();
   };
   body.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
   showTab(homeTab);
@@ -1976,7 +2256,7 @@ function updateScanList() {
     setScanStatus(parts.filter(Boolean).join(" \xB7 ") || emptyScanStatus());
   }
   if (rows.length === 0) {
-    list.innerHTML = `<div class="scan-empty">${esc(emptyScanHelp())}</div>`;
+    list.innerHTML = `<div class="scan-empty">${esc2(emptyScanHelp())}</div>`;
     return;
   }
   list.innerHTML = rows.map((r) => {
@@ -1989,14 +2269,14 @@ function updateScanList() {
     const reason = r.insufficient ? "Not enough data to assess" : isReplica ? "Shares a symbol with another coin here \u2014 possible copycat/rug" : r.topReason ?? "No red flags found \u2014 still speculative, not a buy signal";
     const rugTag = r.rugVerdict === "HIGH" ? '<span class="rug-tag high">\u{1F6A9} RUG RISK</span>' : r.rugVerdict === "POSSIBLE" ? '<span class="rug-tag poss">\u{1F6A9} possible</span>' : "";
     return `
-        <div class="scan-item" data-addr="${esc(r.address)}">
-          <span class="mini-badge" style="background:${bg};color:${fg}">${esc(label)}</span>
+        <div class="scan-item" data-addr="${esc2(r.address)}">
+          <span class="mini-badge" style="background:${bg};color:${fg}">${esc2(label)}</span>
           <span class="si-main">
-            <span class="si-sym">${esc(sym)}${rugTag}${isReplica ? '<span class="replica">COPYCAT?</span>' : ""}</span>
-            <span class="si-reason">${esc(reason)}</span>
+            <span class="si-sym">${esc2(sym)}${rugTag}${isReplica ? '<span class="replica">COPYCAT?</span>' : ""}</span>
+            <span class="si-reason">${esc2(reason)}</span>
           </span>
           ${xIconLink(null, r.symbol, r.address)}
-          <button class="copy" data-copy="${esc(r.address)}" title="Copy token address">\u29C9</button>
+          <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
         </div>`;
   }).join("");
   wireRowHandlers(list);
@@ -2121,21 +2401,21 @@ function updateLiveList() {
     const stateTag = r.liveState === "DEAD" ? '<span class="rug-tag high">\u{1F480} ALREADY RUGGED</span>' : r.liveState === "DUMPING" ? '<span class="rug-tag poss">\u{1F4C9} DUMPING</span>' : "";
     const rugTag = stateTag || (r.rugVerdict === "HIGH" ? '<span class="rug-tag high">\u{1F6A9} RUG RISK</span>' : r.rugVerdict === "POSSIBLE" && !r.unverified ? '<span class="rug-tag poss">\u{1F6A9} possible</span>' : "");
     return `
-        <div class="scan-item${gem ? " gem" : ""}" data-addr="${esc(r.address)}">
-          <span class="mini-badge" style="background:${bg};color:${fg}">${esc(label)}</span>
+        <div class="scan-item${gem ? " gem" : ""}" data-addr="${esc2(r.address)}">
+          <span class="mini-badge" style="background:${bg};color:${fg}">${esc2(label)}</span>
           <span class="si-main">
-            <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ""}${gem ? "\u{1F48E} " : ""}${r.tracked ? '<span title="Followed by the gem tracker">\u{1F331}</span> ' : ""}${esc(sym)}${rugTag}
-              <span class="age">${esc(ageShort(r.ageMinutes))}</span>
-              ${r.priceUsd !== null ? `<span class="price">${esc(fmtPrice(r.priceUsd))}</span>` : ""}
-              ${r.marketCapEur !== null ? `<span class="mcap">${esc(eurShort(r.marketCapEur))}</span>` : ""}
+            <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ""}${gem ? "\u{1F48E} " : ""}${r.tracked ? '<span title="Followed by the gem tracker">\u{1F331}</span> ' : ""}${esc2(sym)}${rugTag}
+              <span class="age">${esc2(ageShort(r.ageMinutes))}</span>
+              ${r.priceUsd !== null ? `<span class="price">${esc2(fmtPrice(r.priceUsd))}</span>` : ""}
+              ${r.marketCapEur !== null ? `<span class="mcap">${esc2(eurShort(r.marketCapEur))}</span>` : ""}
               ${r.holderCount !== null ? `<span class="hold" title="Holders">\u{1F465} ${r.holderCount.toLocaleString("en-US")}</span>` : ""}
               ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">\u26FD ${Math.round(r.curveProgressPct)}%</span>` : ""}
-              ${r.narratives.length > 0 ? `<span class="ntag" title="Narrative tag \u2014 informational only, scammers ride trends too">${esc(r.narratives.slice(0, 2).join("\xB7"))}</span>` : ""}
+              ${r.narratives.length > 0 ? `<span class="ntag" title="Narrative tag \u2014 informational only, scammers ride trends too">${esc2(r.narratives.slice(0, 2).join("\xB7"))}</span>` : ""}
               </span>
-            <span class="si-reason">${esc(reason)}</span>
+            <span class="si-reason">${esc2(reason)}</span>
           </span>
           ${xIconLink(r.twitter, r.symbol, r.address)}
-          <button class="copy" data-copy="${esc(r.address)}" title="Copy token address">\u29C9</button>
+          <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
         </div>`;
   };
   const divider = `<div class="divider">${rows.length === 0 ? "None passes yet. Closest so far" : "Not there yet"} \u2014 still being re-measured</div>`;
@@ -2154,6 +2434,14 @@ function startRadarPoll() {
     }
   }, 15e3);
 }
+var livePane = createLivePane(
+  () => view === "home" && !collapsed ? shadow?.querySelector('[data-pane="holds"]') ?? null : null,
+  (address) => void analyze(address, true)
+);
+function syncLivePane() {
+  livePane.sync(!MOCK_MODE && view === "home" && !collapsed && homeTab === "holds" && !document.hidden);
+}
+document.addEventListener("visibilitychange", syncLivePane);
 var homeTab = "picks";
 function setTabCount(name, n) {
   const el = shadow?.querySelector(`.tab-n[data-n="${name}"]`);
@@ -2190,16 +2478,16 @@ function refreshPicksBox() {
         p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}\xD7 since spotted` : null
       ].filter(Boolean).join(" \xB7 ");
       return section(i) + `
-          <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc(p.address)}">
+          <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc2(p.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? "\u2014" : `${p.score}%`}</span>
             <span class="si-main">
-              <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc(p.symbol ?? short(p.address))}
-                <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc(sm.label)}</span>
-                ${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
+              <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc2(p.symbol ?? short(p.address))}
+                <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span>
+                ${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
                 <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? "#8fe0a6" : "#c9b56a"}" title="${p.deepChecked ? "Full background check done" : "Launch score only \u2014 click to run the full check"}">${p.deepChecked ? "\u2713 checked" : "\u{1F331} launch score"}</span></span>
-              <span class="si-reason">${esc(meta)}${meta && p.headline ? " \xB7 " : ""}${esc(p.headline ?? "")}</span>
+              <span class="si-reason">${esc2(meta)}${meta && p.headline ? " \xB7 " : ""}${esc2(p.headline ?? "")}</span>
             </span>
-            <button class="copy" data-copy="${esc(p.address)}" title="Copy token address">\u29C9</button>
+            <button class="copy" data-copy="${esc2(p.address)}" title="Copy token address">\u29C9</button>
           </div>`;
     }).join("");
     wireRowHandlers(box);
@@ -2213,7 +2501,7 @@ function refreshHealth() {
     if (chrome.runtime.lastError || !el.isConnected || !res?.ok) return;
     const color = { ok: "#46a758", degraded: "#ffb224", down: "#e5484d", idle: "#4a5060" };
     const word = { ok: "working", degraded: "unreliable", down: "not answering", idle: "not used yet" };
-    el.innerHTML = '<span class="h-title">Data</span>' + res.sources.map((r) => `<span class="h-item" title="${esc(r.label)}: ${word[r.status]}${r.note ? ` \u2014 ${esc(r.note)}` : ""}"><span class="h-dot" style="background:${color[r.status]}"></span>${esc(r.label)}</span>`).join("");
+    el.innerHTML = '<span class="h-title">Data</span>' + res.sources.map((r) => `<span class="h-item" title="${esc2(r.label)}: ${word[r.status]}${r.note ? ` \u2014 ${esc2(r.note)}` : ""}"><span class="h-dot" style="background:${color[r.status]}"></span>${esc2(r.label)}</span>`).join("");
     const notes = res.sources.filter((r) => r.note && r.status !== "idle").map((r) => r.note);
     noteEl.textContent = notes[0] ?? "";
     noteEl.style.display = notes.length ? "block" : "none";
@@ -2233,8 +2521,8 @@ function refreshRadarBox(force) {
     const best = res.rows.filter((r) => r.kind === "deep" && r.passed && (r.verdict === "CANDIDATE" || r.verdict === "STRONG")).length;
     const deepPassed = res.rows.filter((r) => r.kind === "deep" && r.passed).length;
     const rejected = res.rows.filter((r) => r.kind === "deep" && !r.passed);
-    const ago = res.sweptAt ? Math.max(0, Math.round((Date.now() - res.sweptAt) / 1e3)) : null;
-    status.innerHTML = `${res.sweeping ? '<span class="live-dot"></span> scanning \xB7 ' : ""}\u{1F440} ${res.watching.toLocaleString("en-US")} young coins watched \xB7 \u2705 ${deepPassed} passed the deep check \xB7 \u{1F3C6} ${best} best` + (ago !== null ? ` \xB7 ${ago < 90 ? `${ago}s` : `${Math.round(ago / 60)}m`} ago` : " \xB7 first scan running");
+    const ago2 = res.sweptAt ? Math.max(0, Math.round((Date.now() - res.sweptAt) / 1e3)) : null;
+    status.innerHTML = `${res.sweeping ? '<span class="live-dot"></span> scanning \xB7 ' : ""}\u{1F440} ${res.watching.toLocaleString("en-US")} young coins watched \xB7 \u2705 ${deepPassed} passed the deep check \xB7 \u{1F3C6} ${best} best` + (ago2 !== null ? ` \xB7 ${ago2 < 90 ? `${ago2}s` : `${Math.round(ago2 / 60)}m`} ago` : " \xB7 first scan running");
     const shown = res.rows.filter((r) => radarShowRejected || r.passed);
     const toggle = rejected.length ? `<button class="rescan radar-rej">${radarShowRejected ? "hide" : "show"} ${rejected.length} rejected</button>` : "";
     if (shown.length === 0) {
@@ -2252,17 +2540,17 @@ function refreshRadarBox(force) {
           const v = r.verdict;
           const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v] : EARLY_VERDICT_META[v];
           badge = `<span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${r.score === null ? "\u2014" : `${r.score}%`}</span>`;
-          tag = m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc(m.label)}</span>` : "";
+          tag = m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label)}</span>` : "";
         }
         const top = r.kind === "deep" && r.passed && (r.verdict === "CANDIDATE" || r.verdict === "STRONG");
         return `
-          <div class="scan-item${top ? " gem" : ""}" data-addr="${esc(r.address)}">
+          <div class="scan-item${top ? " gem" : ""}" data-addr="${esc2(r.address)}">
             ${badge}
             <span class="si-main">
-              <span class="si-sym">${esc(r.symbol ?? short(r.address))}${tag}</span>
-              <span class="si-reason">${esc(r.kind === "quick" ? r.headline ?? meta : `${meta}${meta && r.headline ? " \xB7 " : ""}${r.headline ?? ""}`)}</span>
+              <span class="si-sym">${esc2(r.symbol ?? short(r.address))}${tag}</span>
+              <span class="si-reason">${esc2(r.kind === "quick" ? r.headline ?? meta : `${meta}${meta && r.headline ? " \xB7 " : ""}${r.headline ?? ""}`)}</span>
             </span>
-            <button class="copy" data-copy="${esc(r.address)}" title="Copy token address">\u29C9</button>
+            <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
           </div>`;
       }).join("") + toggle;
     }
@@ -2280,7 +2568,7 @@ function refreshGemsBox() {
   chrome.runtime.sendMessage({ type: "GET_GEMS" }, (res) => {
     if (chrome.runtime.lastError || !box.isConnected) return;
     if (!res || !res.ok) {
-      box.innerHTML = `<div class="scan-empty">${esc(res && !res.ok ? res.error : "Gem tracker unavailable.")}</div>`;
+      box.innerHTML = `<div class="scan-empty">${esc2(res && !res.ok ? res.error : "Gem tracker unavailable.")}</div>`;
       return;
     }
     const rows = res.portfolio.filter((p) => p.measured > 0);
@@ -2299,13 +2587,13 @@ function refreshGemsBox() {
       const multTxt = mult === null ? "" : `${mult >= 10 ? mult.toFixed(0) : mult.toFixed(1)}\xD7`;
       const ev = g.status === "DROPPED" ? `\u2702 ${g.dropReason ?? "dropped"}` : g.events[0]?.text ?? "";
       return `
-          <div class="scan-item${g.status === "ACTIVE" && mult !== null && mult >= 2 ? " gem" : ""}" data-addr="${esc(g.address)}">
-            <span class="mini-badge" style="background:${mult === null ? "#3a3f4c" : mult >= 1 ? "#2e7d4f" : "#8a3a10"};color:#fff">${esc(multTxt || "\u2014")}</span>
+          <div class="scan-item${g.status === "ACTIVE" && mult !== null && mult >= 2 ? " gem" : ""}" data-addr="${esc2(g.address)}">
+            <span class="mini-badge" style="background:${mult === null ? "#3a3f4c" : mult >= 1 ? "#2e7d4f" : "#8a3a10"};color:#fff">${esc2(multTxt || "\u2014")}</span>
             <span class="si-main">
-              <span class="si-sym">${esc(g.symbol ?? short(g.address))}<span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc(sm.label)}</span><span class="mcap">${esc(eurShort(g.spottedMcap))} \u2192 ${esc(g.lastMcap !== null ? eurShort(g.lastMcap) : "?")}</span></span>
-              <span class="si-reason">${esc(ev)}</span>
+              <span class="si-sym">${esc2(g.symbol ?? short(g.address))}<span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span><span class="mcap">${esc2(eurShort(g.spottedMcap))} \u2192 ${esc2(g.lastMcap !== null ? eurShort(g.lastMcap) : "?")}</span></span>
+              <span class="si-reason">${esc2(ev)}</span>
             </span>
-            <button class="copy untrack" data-untrack="${esc(g.address)}" title="Stop tracking">\u2715</button>
+            <button class="copy untrack" data-untrack="${esc2(g.address)}" title="Stop tracking">\u2715</button>
           </div>`;
     }).join("");
     wireRowHandlers(box);
@@ -2318,15 +2606,15 @@ function refreshGemsBox() {
   });
 }
 function pillarsHtml(pillars, disqualifiers) {
-  const dq = disqualifiers.length ? `<h4>\u26D4 Disqualified</h4><ul>${disqualifiers.map((d) => `<li><span class="pts bad">\u2717</span><span>${esc(d)}</span></li>`).join("")}</ul>` : "";
+  const dq = disqualifiers.length ? `<h4>\u26D4 Disqualified</h4><ul>${disqualifiers.map((d) => `<li><span class="pts bad">\u2717</span><span>${esc2(d)}</span></li>`).join("")}</ul>` : "";
   return dq + pillars.map((p) => {
     const pct = Math.round(p.score / p.max * 100);
     const notes = [
-      ...p.good.map((g) => `<li><span class="pts good">\u2713</span><span>${esc(g)}</span></li>`),
-      ...p.bad.map((b) => `<li><span class="pts bad">\u2717</span><span>${esc(b)}</span></li>`),
-      ...p.unknown.map((u) => `<li class="gap">Not verified: ${esc(u)}</li>`)
+      ...p.good.map((g) => `<li><span class="pts good">\u2713</span><span>${esc2(g)}</span></li>`),
+      ...p.bad.map((b) => `<li><span class="pts bad">\u2717</span><span>${esc2(b)}</span></li>`),
+      ...p.unknown.map((u) => `<li class="gap">Not verified: ${esc2(u)}</li>`)
     ].join("");
-    return `<div class="lh-pillar"><div class="lh-row"><span>${esc(p.label)}</span><span>${p.score}/${p.max}</span></div>
+    return `<div class="lh-pillar"><div class="lh-row"><span>${esc2(p.label)}</span><span>${p.score}/${p.max}</span></div>
           <div class="lh-bar"><div style="width:${pct}%;background:${gradeColors(pct).color}"></div></div><ul>${notes}</ul></div>`;
   }).join("");
 }
@@ -2334,7 +2622,7 @@ function sizeLineHtml(stage, analysis, settings) {
   const s = settings && settings.ok ? settings : null;
   const exit = assessExitReality(analysis.market, analysis.mint);
   const plan = planPosition(s?.bankrollUsd ?? null, s?.riskPct ?? null, stage, exit.maxToleratedUsd);
-  return `<div class="size-line">\u{1F9EE} <b>${esc(plan.headline)}</b>${plan.notes.length ? `<ul>${plan.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>`;
+  return `<div class="size-line">\u{1F9EE} <b>${esc2(plan.headline)}</b>${plan.notes.length ? `<ul>${plan.notes.map((n) => `<li>${esc2(n)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 function renderLongHold(el, address, analysis) {
   if (!el) return;
@@ -2350,7 +2638,7 @@ function renderLongHold(el, address, analysis) {
   chrome.runtime.sendMessage({ type: "GET_LONGHOLD", address }, (res) => {
     if (chrome.runtime.lastError || !el.isConnected || currentAddress !== address) return;
     if (!res || !res.ok) {
-      el.innerHTML = `<div class="lh-box muted">\u{1F3D4} Long-hold check unavailable${res && !res.ok ? ` \u2014 ${esc(res.error)}` : ""}.</div>`;
+      el.innerHTML = `<div class="lh-box muted">\u{1F3D4} Long-hold check unavailable${res && !res.ok ? ` \u2014 ${esc2(res.error)}` : ""}.</div>`;
       return;
     }
     const trackBtn = res.tracked ? '<button class="watch-btn track-btn" disabled>\u{1F331} Tracking \u2713</button>' : '<button class="watch-btn track-btn" title="Follow this coin from now: milestone alerts, and an alert the moment the thesis breaks">\u{1F331} Track this gem</button>';
@@ -2376,12 +2664,12 @@ function renderLongHold(el, address, analysis) {
       el.innerHTML = `
         <div class="lh-box">
           <div class="lh-head">
-            <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc(sm.label)}</span>
-            <span class="lh-tier" style="background:${vm.color};color:${vm.textColor}">${esc(vm.label)}</span>
+            <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span>
+            <span class="lh-tier" style="background:${vm.color};color:${vm.textColor}">${esc2(vm.label)}</span>
             <span class="lh-score">${e.score === null ? "\u2014" : `${e.score}%`}</span>
-            <span class="muted" style="font-size:10.5px">Early conviction \xB7 ${esc(age)}${esc(curve)}</span>
+            <span class="muted" style="font-size:10.5px">Early conviction \xB7 ${esc2(age)}${esc2(curve)}</span>
           </div>
-          <div class="lh-lead">${esc(lead2)}</div>
+          <div class="lh-lead">${esc2(lead2)}</div>
           ${sizeSlot(e.verdict === "STRONG" || e.verdict === "PROMISING" ? e.stage === "SEED" ? "launch" : "young" : "reject")}
           <div class="row" style="margin-top:6px">${trackBtn}</div>
           <details><summary>Why \u2014 4 pillars</summary>${pillarsHtml(e.pillars, e.disqualifiers)}
@@ -2397,11 +2685,11 @@ function renderLongHold(el, address, analysis) {
     el.innerHTML = `
       <div class="lh-box">
         <div class="lh-head">
-          <span class="lh-tier" style="background:${tm.color};color:${tm.textColor}">${esc(tm.label)}</span>
+          <span class="lh-tier" style="background:${tm.color};color:${tm.textColor}">${esc2(tm.label)}</span>
           <span class="lh-score">${r.score === null ? "\u2014" : `${r.score}%`}</span>
           <span class="muted" style="font-size:10.5px">Staying Power \xB7 ${r.historyDays}d of price history</span>
         </div>
-        <div class="lh-lead">${esc(lead)}</div>
+        <div class="lh-lead">${esc2(lead)}</div>
         ${sizeSlot(r.tier === "CANDIDATE" ? "rooted" : r.tier === "WATCH" || r.tier === "LATE" ? "young" : "reject")}
         <div class="row" style="margin-top:6px">${trackBtn}</div>
         <details><summary>Why \u2014 6 pillars</summary>${pillarsHtml(r.pillars, r.disqualifiers)}
@@ -2425,13 +2713,13 @@ function refreshWatchlistBox() {
       const liqDrift = w.baseline.liquidityEur && w.last.liquidityEur ? Math.round((w.last.liquidityEur / w.baseline.liquidityEur - 1) * 100) : null;
       const drift = liqDrift === null ? "" : ` \xB7 liq ${liqDrift >= 0 ? "+" : ""}${liqDrift}%`;
       return `
-          <div class="scan-item" data-addr="${esc(w.address)}">
+          <div class="scan-item" data-addr="${esc2(w.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${w.last.grade === null ? "\u2014" : `${w.last.grade}%`}</span>
             <span class="si-main">
-              <span class="si-sym">${esc(w.symbol ?? short(w.address))}</span>
-              <span class="si-reason">${w.alerted.length > 0 ? `\u{1F6A8} ${w.alerted.length} alert${w.alerted.length > 1 ? "s" : ""} fired` : "no rug conditions detected"}${esc(drift)}</span>
+              <span class="si-sym">${esc2(w.symbol ?? short(w.address))}</span>
+              <span class="si-reason">${w.alerted.length > 0 ? `\u{1F6A8} ${w.alerted.length} alert${w.alerted.length > 1 ? "s" : ""} fired` : "no rug conditions detected"}${esc2(drift)}</span>
             </span>
-            <button class="copy unwatch" data-unwatch="${esc(w.address)}" title="Stop watching">\u2715</button>
+            <button class="copy unwatch" data-unwatch="${esc2(w.address)}" title="Stop watching">\u2715</button>
           </div>`;
     }).join("");
     box.querySelectorAll(".scan-item").forEach((el) => {
@@ -2463,9 +2751,9 @@ function fmtPrice(v) {
 function xIconLink(twitter, symbol, address) {
   if (twitter) {
     const url = twitter.startsWith("http") ? twitter : `https://x.com/${twitter.replace(/^@/, "")}`;
-    return `<a class="x-icon has" href="${esc(url)}" target="_blank" rel="noreferrer" title="Open this coin's X account">\u{1D54F}</a>`;
+    return `<a class="x-icon has" href="${esc2(url)}" target="_blank" rel="noreferrer" title="Open this coin's X account">\u{1D54F}</a>`;
   }
-  return `<a class="x-icon" href="${esc(xSearchUrl(xMonitorQuery(symbol, address), true))}" target="_blank" rel="noreferrer" title="No linked X \u2014 click to search live chatter on X">\u{1D54F}?</a>`;
+  return `<a class="x-icon" href="${esc2(xSearchUrl(xMonitorQuery(symbol, address), true))}" target="_blank" rel="noreferrer" title="No linked X \u2014 click to search live chatter on X">\u{1D54F}?</a>`;
 }
 function stateRank(s) {
   return s === "DEAD" ? 3 : s === "DUMPING" ? 2 : s === "UNKNOWN" ? 1 : 0;
@@ -2657,7 +2945,7 @@ function extractAddress(raw) {
 function showLoading(address) {
   if (collapsed) return;
   const body = cardBody();
-  body.innerHTML = `<div><span class="spin"></span> <span class="muted">Scanning ${esc(short(address))}\u2026</span></div>`;
+  body.innerHTML = `<div><span class="spin"></span> <span class="muted">Scanning ${esc2(short(address))}\u2026</span></div>`;
 }
 function showError(message) {
   if (collapsed) return;
@@ -2665,7 +2953,7 @@ function showError(message) {
   body.innerHTML = `
     <div class="head">
       <span class="badge" style="background:#3a3f4c;color:#e6e8ee">NO DATA</span>
-      <span class="sym">${esc(message)}</span>
+      <span class="sym">${esc2(message)}</span>
     </div>
     <button class="back-btn">\u2190 Scan another token</button>`;
   body.querySelector(".back-btn")?.addEventListener("click", backToHome);
@@ -2683,46 +2971,48 @@ function render(analysis, risk, quality, mock) {
   const sym = analysis.identity.symbol ?? short(analysis.identity.address);
   const rug = assessRugPotential(analysis, risk);
   const rm = RUG_VERDICT_META[rug.verdict];
-  const rugDetail = rug.verdict === "LOW" ? "" : esc(rug.vectors[0] ?? (rug.unverified.length ? `Unverified: ${rug.unverified.join(", ")}.` : ""));
+  const rugDetail = rug.verdict === "LOW" ? "" : esc2(rug.vectors[0] ?? (rug.unverified.length ? `Unverified: ${rug.unverified.join(", ")}.` : ""));
   const live = assessLiveState(analysis.market);
   const lm = LIVE_STATE_META[live.state];
   const rugBanner = live.state === "DEAD" || live.state === "DUMPING" ? `<div class="rug-banner" style="background:${lm.color};color:${lm.textColor}">
-           <b>${esc(lm.label)}</b>
-           ${live.reasons.slice(0, 2).map((x) => `<span>${esc(x)}</span>`).join("")}
+           <b>${esc2(lm.label)}</b>
+           ${live.reasons.slice(0, 2).map((x) => `<span>${esc2(x)}</span>`).join("")}
            <span>Do not enter \u2014 this is not an early opportunity.</span>
          </div>` : `<div class="rug-banner" style="background:${rm.color};color:${rm.textColor}">
-           <b>${esc(rm.label)}</b>${rugDetail ? `<span>${rugDetail}</span>` : ""}
+           <b>${esc2(rm.label)}</b>${rugDetail ? `<span>${rugDetail}</span>` : ""}
            ${rug.vectors.length > 1 ? `<span>+${rug.vectors.length - 1} more vector${rug.vectors.length > 2 ? "s" : ""} \u2014 see Details</span>` : ""}
          </div>`;
   const subLine = quality.insufficientData ? "" : `<div class="quality-line">Safety <b>${Math.round(kg.parts.safety)}/100</b> \xB7 Quality <b>${quality.qualityScore}/100</b> \xB7 Audit coverage <b>${Math.round(kg.parts.coveragePct)}%</b></div>`;
   body.innerHTML = `
     <div class="head">
-      <span class="badge" style="background:${gc.color};color:${gc.textColor}">${esc(kg.label)}</span>
+      <span class="badge" style="background:${gc.color};color:${gc.textColor}">${esc2(kg.label)}</span>
       <span class="score">${kg.grade === null ? "\u2014" : `${kg.grade}%`}</span>
-      <span class="sym" title="${esc(analysis.identity.address)}">${esc(sym)}</span>
+      <span class="sym" title="${esc2(analysis.identity.address)}">${esc2(sym)}</span>
       ${mock ? '<span class="mock">MOCK</span>' : ""}
-      <button class="copy" data-copy="${esc(analysis.identity.address)}" title="Copy token address">\u29C9</button>
+      <button class="copy" data-copy="${esc2(analysis.identity.address)}" title="Copy token address">\u29C9</button>
     </div>
     ${rugBanner}
-    <div class="top-reason">${esc(topReason)}</div>
+    <div class="top-reason">${esc2(topReason)}</div>
     ${subLine}
     <div class="row">
       <button class="details-btn">Details \u25BE</button>
-      <span class="muted" style="font-size:11px">${esc(gradeBlurb(kg.grade))}</span>
+      <span class="muted" style="font-size:11px">${esc2(gradeBlurb(kg.grade))}</span>
     </div>
     <div class="x-monitor"></div>
     <div class="longhold"></div>
     <div class="panel" hidden></div>
     <div class="row" style="margin-top:10px">
       <button class="back-btn">\u2190 Scan another token</button>
-      <button class="watch-btn" title="For coins you ALREADY hold: re-scans every few minutes and alerts you if rug conditions develop (LP change, liquidity drop, dev selling, grade collapse)">\u{1F441} Holding it? Watch</button>
-    </div>`;
+      <button class="watch-btn" title="For coins you ALREADY hold: re-scans every few minutes and alerts you if rug conditions develop (LP change, liquidity drop, dev selling, grade collapse)">\u{1F441} Watch</button>
+      <button class="watch-btn bought-btn" title="Enter what you paid and get exit, profit and dip alerts based on your own entry. Nothing is read from your wallet.">\u{1F4BC} I bought this</button>
+    </div>
+    <div class="bought-slot"></div>`;
   body.querySelector(".back-btn")?.addEventListener("click", backToHome);
   const copyBtn = body.querySelector(".copy");
   copyBtn?.addEventListener("click", () => copyToClipboard(analysis.identity.address, copyBtn));
   renderXMonitor(body.querySelector(".x-monitor"), analysis);
   renderLongHold(body.querySelector(".longhold"), analysis.identity.address, analysis);
-  const watchBtn = body.querySelector(".watch-btn");
+  const watchBtn = body.querySelector(".watch-btn:not(.bought-btn)");
   watchBtn?.addEventListener("click", () => {
     watchBtn.disabled = true;
     watchBtn.textContent = "\u{1F441} setting up\u2026";
@@ -2737,6 +3027,14 @@ function render(analysis, risk, quality, mock) {
         watchBtn.textContent = "\u2713 watching \u2014 you will be alerted";
       }
     );
+  });
+  const boughtBtn = body.querySelector(".bought-btn");
+  const boughtSlot = body.querySelector(".bought-slot");
+  boughtBtn?.addEventListener("click", () => {
+    if (!boughtSlot) return;
+    positionForm(boughtSlot, analysis.identity.address, analysis.identity.symbol, analysis.market?.marketCapEur ?? null, null, (saved) => {
+      boughtSlot.innerHTML = saved ? '<div class="quality-line">\u2713 Saved. Follow it live under \u26A1 My coins.</div>' : "";
+    });
   });
   const panel = body.querySelector(".panel");
   const btn = body.querySelector(".details-btn");
@@ -2763,8 +3061,8 @@ function renderXMonitor(box, analysis) {
   box.innerHTML = `
     <h4 style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#9aa1af;margin:10px 0 4px">\u{1D54F} Monitor</h4>
     <div class="x-row">
-      <a class="x-link" href="${esc(xSearchUrl(query, true))}" target="_blank" rel="noreferrer">\u{1F50D} Watch ${esc(query)} live on X \u2197</a>
-      ${handleUrl ? `<a class="x-link" href="${esc(handleUrl)}" target="_blank" rel="noreferrer">Token's X \u2197</a>` : '<span class="x-warn">no X account linked</span>'}
+      <a class="x-link" href="${esc2(xSearchUrl(query, true))}" target="_blank" rel="noreferrer">\u{1F50D} Watch ${esc2(query)} live on X \u2197</a>
+      ${handleUrl ? `<a class="x-link" href="${esc2(handleUrl)}" target="_blank" rel="noreferrer">Token's X \u2197</a>` : '<span class="x-warn">no X account linked</span>'}
     </div>
     <div class="x-buzz muted" style="font-size:11px;margin-top:4px">checking recent X activity\u2026</div>`;
   const buzzEl = box.querySelector(".x-buzz");
@@ -2783,28 +3081,28 @@ function renderXMonitor(box, analysis) {
       return;
     }
     const n = res.buzz.notableAuthors;
-    buzzEl.innerHTML = `<b>${res.buzz.tweetCount}+</b> recent posts` + (n.length ? ` \xB7 notable: ${esc(n.slice(0, 3).join(", "))}` : "") + ` <span class="muted">(hype \u2260 value \u2014 bots fake this)</span>`;
+    buzzEl.innerHTML = `<b>${res.buzz.tweetCount}+</b> recent posts` + (n.length ? ` \xB7 notable: ${esc2(n.slice(0, 3).join(", "))}` : "") + ` <span class="muted">(hype \u2260 value \u2014 bots fake this)</span>`;
   });
 }
 function fillPanel(panel, analysis, risk, quality) {
   const addr = analysis.identity.address;
-  const reasons = risk.reasons.slice(0, 6).map((r) => `<li><span class="pts bad">+${r.points}</span><span>${esc(r.text)}</span></li>`).join("");
-  const mitigations = risk.mitigations.map((m) => `<li><span class="pts good">${m.points}</span><span>${esc(m.text)}</span></li>`).join("");
-  const qualityItems = quality.reasons.slice(0, 6).map((q) => `<li><span class="pts good">+${q.points}</span><span>${esc(q.text)}</span></li>`).join("");
+  const reasons = risk.reasons.slice(0, 6).map((r) => `<li><span class="pts bad">+${r.points}</span><span>${esc2(r.text)}</span></li>`).join("");
+  const mitigations = risk.mitigations.map((m) => `<li><span class="pts good">${m.points}</span><span>${esc2(m.text)}</span></li>`).join("");
+  const qualityItems = quality.reasons.slice(0, 6).map((q) => `<li><span class="pts good">+${q.points}</span><span>${esc2(q.text)}</span></li>`).join("");
   const rug = assessRugPotential(analysis, risk);
-  const rugItems = rug.vectors.map((v) => `<li><span class="pts bad">\u{1F6A9}</span><span>${esc(v)}</span></li>`).join("") + rug.unverified.map((u) => `<li class="gap">Not verified: ${esc(u)}</li>`).join("");
+  const rugItems = rug.vectors.map((v) => `<li><span class="pts bad">\u{1F6A9}</span><span>${esc2(v)}</span></li>`).join("") + rug.unverified.map((u) => `<li class="gap">Not verified: ${esc2(u)}</li>`).join("");
   const xr = assessExitReality(analysis.market, analysis.mint);
   const exitSection = `<h4>Can you actually get out?</h4><ul>
-      <li><span class="pts ${xr.maxGentleUsd !== null && xr.maxGentleUsd < 50 ? "bad" : "good"}">\u21A9</span><span>${esc(xr.note)}</span></li>
+      <li><span class="pts ${xr.maxGentleUsd !== null && xr.maxGentleUsd < 50 ? "bad" : "good"}">\u21A9</span><span>${esc2(xr.note)}</span></li>
       ${xr.transferFeePct ? `<li><span class="pts bad">+${xr.transferFeePct.toFixed(1)}%</span><span>Token-2022 transfer fee charged on the way out too.</span></li>` : ""}
       ${sellQuoteLine(analysis)}
     </ul>`;
   const rugSection = rugItems ? `<h4>Rug-pull vectors</h4><ul>${rugItems}</ul>` : `<h4>Rug-pull vectors</h4><ul><li><span class="pts good">\u2713</span><span>None found on verified data \u2014 market risk still applies.</span></li></ul>`;
   const verdict = gemBackgroundCheck(analysis, risk, quality);
   const kg = computeKingGrade(analysis, risk, quality);
-  const capItems = kg.caps.map((c) => `<li><span class="pts bad">\u25BC</span><span>${esc(c)}</span></li>`).join("");
-  const gemSection = (verdict.gem ? `<h4>\u{1F48E} Background check</h4><ul><li><span class="pts good">\u2713</span><span>PASSED \u2014 mint &amp; freeze authority revoked, no Token-2022 traps, graduated, LP secured, no whale or dev bag, creator screened, not dumping. Still speculative; research it yourself.</span></li></ul>` : `<h4>\u{1F48E} Background check \u2014 not passed</h4><ul>${verdict.blockers.map((b) => `<li><span class="pts bad">\u2717</span><span>${esc(b)}</span></li>`).join("")}</ul>`) + (capItems ? `<h4>Why the grade is capped</h4><ul>${capItems}</ul>` : "");
-  const gaps = risk.dataGaps.slice(0, 5).map((g) => `<li class="gap">${esc(g)}</li>`).join("");
+  const capItems = kg.caps.map((c) => `<li><span class="pts bad">\u25BC</span><span>${esc2(c)}</span></li>`).join("");
+  const gemSection = (verdict.gem ? `<h4>\u{1F48E} Background check</h4><ul><li><span class="pts good">\u2713</span><span>PASSED \u2014 mint &amp; freeze authority revoked, no Token-2022 traps, graduated, LP secured, no whale or dev bag, creator screened, not dumping. Still speculative; research it yourself.</span></li></ul>` : `<h4>\u{1F48E} Background check \u2014 not passed</h4><ul>${verdict.blockers.map((b) => `<li><span class="pts bad">\u2717</span><span>${esc2(b)}</span></li>`).join("")}</ul>`) + (capItems ? `<h4>Why the grade is capped</h4><ul>${capItems}</ul>` : "");
+  const gaps = risk.dataGaps.slice(0, 5).map((g) => `<li class="gap">${esc2(g)}</li>`).join("");
   panel.innerHTML = `
     ${rugSection}
     ${exitSection}
@@ -2817,7 +3115,7 @@ function fillPanel(panel, analysis, risk, quality) {
       <a href="https://solscan.io/token/${addr}" target="_blank" rel="noreferrer">Solscan \u2197</a>
       <a href="https://rugcheck.xyz/tokens/${addr}" target="_blank" rel="noreferrer">RugCheck \u2197</a>
     </div>
-    <div class="disclaimer">${esc(DISCLAIMER)}</div>`;
+    <div class="disclaimer">${esc2(DISCLAIMER)}</div>`;
 }
 function sellQuoteLine(a) {
   const sim = a.market?.sellSimulation;
@@ -2836,7 +3134,7 @@ function sellQuoteLine(a) {
 function short(addr) {
   return `${addr.slice(0, 4)}\u2026${addr.slice(-4)}`;
 }
-function esc(s) {
+function esc2(s) {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 function tick() {
@@ -2855,6 +3153,7 @@ function tick() {
   } else if (!collapsed) {
     detect();
   }
+  syncLivePane();
   sweepInlineBadges();
 }
 function boot() {

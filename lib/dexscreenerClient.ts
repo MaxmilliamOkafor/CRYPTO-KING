@@ -12,6 +12,7 @@
 
 import { DEXSCREENER, MOCK_MODE } from '../config.ts';
 import { asNumber, asString, fetchJson, pick } from './http.ts';
+import { CURVE_DEXES } from './lpStatus.ts';
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -63,6 +64,9 @@ export interface DexTokenMarket {
   pairAddress: string | null;
   /** Venue of the deepest pool ("pumpswap", "raydium", "meteora", …). */
   dexId: string | null;
+  /** What the pool is priced in: mint and symbol of the other side. */
+  quoteMint: string | null;
+  quoteSymbol: string | null;
   website: string | null;
   twitter: string | null;
   telegram: string | null;
@@ -93,6 +97,8 @@ function toMarket(best: unknown): DexTokenMarket {
     pairCreatedMs: asNumber(pick(best, ['pairCreatedAt'])),
     pairAddress: asString(pick(best, ['pairAddress'])),
     dexId: asString(pick(best, ['dexId'])),
+    quoteMint: asString(pick(best, ['quoteToken.address'])),
+    quoteSymbol: asString(pick(best, ['quoteToken.symbol'])),
     website: linkOf(pick(best, ['info.websites']), null),
     twitter: linkOf(pick(best, ['info.socials']), 'twitter'),
     telegram: linkOf(pick(best, ['info.socials']), 'telegram'),
@@ -100,17 +106,31 @@ function toMarket(best: unknown): DexTokenMarket {
 }
 
 /**
+ * How likely a pair is the coin's real market. Liquidity decides, except that
+ * DexScreener leaves it out for bonding curves and brand-new PumpSwap pools.
+ * Those used to count as $0 and lose to a stranger's dust pool holding a
+ * millionth of a coin, so the coin's venue and price history came from there.
+ */
+function pairRank(p: unknown): number {
+  const liq = asNumber(pick(p, ['liquidity.usd']));
+  if (liq !== null && liq >= 100) return liq;
+  const dex = asString(pick(p, ['dexId']));
+  if (liq === null) return dex === 'pumpswap' ? 99 : dex !== null && CURVE_DEXES.has(dex) ? 98 : 97;
+  return liq / 100; // dust
+}
+
+/**
  * Deepest-liquidity Solana pair wins — that's the canonical market for a token.
  * Pairs from a batch response are grouped by base-token mint first.
  */
-function deepestByMint(pairs: unknown[]): Map<string, unknown> {
+export function deepestByMint(pairs: unknown[]): Map<string, unknown> {
   const best = new Map<string, unknown>();
   const bestLiq = new Map<string, number>();
   for (const p of pairs) {
     if (asString(pick(p, ['chainId'])) !== 'solana') continue;
     const base = asString(pick(p, ['baseToken.address']));
     if (!base) continue;
-    const liq = asNumber(pick(p, ['liquidity.usd'])) ?? 0;
+    const liq = pairRank(p);
     if (liq > (bestLiq.get(base) ?? -1)) {
       bestLiq.set(base, liq);
       best.set(base, p);
@@ -222,6 +242,23 @@ export async function lookupDexscreenerToken(
   const market = best ? toMarket(best) : null;
   cacheMarket(mint, market);
   return { status: 'ok', market };
+}
+
+/**
+ * Current market cap of up to 30 coins in one request, for the live view.
+ * null = the request failed; a coin missing from the map isn't listed.
+ */
+export async function fetchLivePrices(mints: string[]): Promise<Map<string, { mcap: number | null; priceUsd: number | null }> | null> {
+  const ask = mints.filter((m) => BASE58_RE.test(m)).slice(0, 30);
+  if (MOCK_MODE || !DEXSCREENER.enabled || ask.length === 0) return null;
+  const json = await fetchJson(`https://api.dexscreener.com/tokens/v1/solana/${ask.join(',')}`, undefined, { lane: 'live' });
+  if (!Array.isArray(json)) return null;
+  const out = new Map<string, { mcap: number | null; priceUsd: number | null }>();
+  for (const [mint, p] of deepestByMint(json)) {
+    const m = toMarket(p);
+    out.set(mint, { mcap: m.marketCapUsd, priceUsd: m.priceUsd });
+  }
+  return out;
 }
 
 /** Fresh Solana token mint addresses from DexScreener's latest profiles. [] on failure. */

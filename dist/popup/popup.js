@@ -207,6 +207,59 @@ var GEM_CRITERIA = {
   minLiquidityUsd: 7500
   /** Risk score must be at or below LIVE_FEED.notifyMaxScore, quality at or above LIVE_FEED.gemMinQuality. */
 };
+var LIVE = {
+  /** Coins followed live at once: DexScreener answers for 30 per request. */
+  maxCoins: 30,
+  /** Price: one request a second covers every coin (its limit is 300 a minute). */
+  priceEveryMs: 1e3,
+  /** Holders, buyers and the dev's balance, all coins in one request. Shares
+   *  Jupiter's ~60 a minute with the scanner, so it can't run every second. */
+  detailEveryMs: 5e3,
+  /** Sell check for coins the user holds. */
+  sellCheckEveryMs: 6e4,
+  /** Points kept per coin; older ones are thinned to one per 15 seconds. */
+  fineMs: 2 * 6e4,
+  coarseStepMs: 15e3,
+  keepMs: 70 * 6e4,
+  /** The same alert stays quiet this long after firing. */
+  alertQuietMs: 20 * 6e4,
+  /** …and must hold this long before it fires, so one odd tick can't. */
+  alertConfirmMs: 6e3,
+  logMax: 400,
+  /** When each logged alert is compared with the price. */
+  checkAfterMinutes: [15, 60, 360, 1440]
+};
+var SIGNALS = {
+  staleMs: 6 * 6e4,
+  deadLiquidityUsd: 100,
+  devSoldPoints: 1.5,
+  // points of supply…
+  devSoldShare: 0.25,
+  // …and at least this share of what the dev had
+  liquidityWindowMs: 15 * 6e4,
+  minLiquidityUsd: 2e3,
+  liquidityPulledShare: 0.35,
+  holderWindowMs: 12 * 6e4,
+  minHolders: 40,
+  holdersLeavingPct: 8,
+  holdersGrowingPct: 5,
+  highWindowMs: 60 * 6e4,
+  collapsePct: 50,
+  stopLossPct: 35,
+  trailFromMultiple: 1.8,
+  trailPct: 40,
+  fastDropPct: 20,
+  minTrades: 20,
+  sellHeavy: 1.5,
+  profitMultiple: 2,
+  profitSteps: [2, 3, 5, 10, 25, 50, 100],
+  minWatchMs: 9 * 6e4,
+  minNetBuyers: 5,
+  dipMinPct: 20,
+  dipHeldMs: 3 * 6e4,
+  dipBouncePct: 4,
+  chasingPct: 60
+};
 var DISCLAIMER = "Meme coins are extremely speculative and frequently go to zero. This tool reduces some risks; it cannot detect all scams and does not guarantee profits. Only risk money you can afford to lose. Not financial advice.";
 
 // lib/exitReality.ts

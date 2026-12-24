@@ -104,6 +104,8 @@ export interface MarketInfo {
   priceChange24h: number | null;
   buys1h: number | null;
   sells1h: number | null;
+  /** What the deepest pool is priced in, when that isn't SOL or a dollar coin. */
+  pricedIn?: string | null;
 }
 
 /** Live state of a coin's market RIGHT NOW — separate from structural risk. */
@@ -504,6 +506,61 @@ export type LongHoldAccuracyResponse =
   | { ok: true; rows: LongHoldAccuracyRow[]; tracked: number }
   | { ok: false; error: string };
 
+/* ── ⚡ Live view of followed coins ──────────────────────────────────── */
+/** What the user says they paid. Typed in by hand: no wallet is ever read. */
+export interface Position {
+  symbol: string | null;
+  entryMcap: number;
+  amountUsd: number | null;
+  at: number;
+  peakMcap: number;
+}
+export interface ClosedPosition {
+  address: string;
+  symbol: string | null;
+  entryMcap: number;
+  exitMcap: number | null;
+  amountUsd: number | null;
+  openedAt: number;
+  closedAt: number;
+}
+export interface LiveCoin {
+  address: string;
+  symbol: string | null;
+  source: 'held' | 'watch' | 'gem';
+  mcap: number | null;
+  /** Price move over the last `overMin` minutes: 10, or less while newly followed. */
+  move: number | null;
+  overMin: number;
+  holders: number | null;
+  /** Holders gained or lost over the same minutes. */
+  holdersMove: number | null;
+  /** Trades in the last 5 minutes. */
+  buys: number | null;
+  sells: number | null;
+  devPct: number | null;
+  liquidity: number | null;
+  /** Progress to graduating, for coins still on their bonding curve. */
+  curvePct: number | null;
+  /** When the price last moved. */
+  changedAt: number | null;
+  spark: number[];
+  call: import('./signals.ts').LiveCall;
+  position: (Position & { x: number | null; valueUsd: number | null }) | null;
+  /** Price lost by selling the whole position now, in % (from a read-only quote). */
+  sellImpactPct: number | null;
+}
+export interface LiveView {
+  at: number;
+  /** Prices are arriving. */
+  live: boolean;
+  coins: LiveCoin[];
+  alerts: import('./alertLog.ts').AlertEntry[];
+  score: import('./alertLog.ts').AlertScore[];
+  closed: ClosedPosition[];
+}
+export type LiveViewResponse = { ok: true; view: LiveView } | { ok: false; error: string };
+
 /* ── Data-source health ──────────────────────────────────────────────── */
 export type HealthStatus = 'ok' | 'degraded' | 'down' | 'idle';
 export interface HealthRow {
@@ -558,7 +615,12 @@ export type BgRequest =
   | { type: 'GET_PICKS' }
   | { type: 'GET_GEMS' }
   | { type: 'TRACK_GEM'; address: string }
-  | { type: 'UNTRACK_GEM'; address: string };
+  | { type: 'UNTRACK_GEM'; address: string }
+  /** ⚡ One snapshot of the live view (the panel itself uses the 'ck-live' port). */
+  | { type: 'GET_LIVE' }
+  /** "I bought this": what the user paid, typed in by hand. */
+  | { type: 'SET_POSITION'; address: string; symbol: string | null; entryMcap: number; amountUsd: number | null }
+  | { type: 'CLOSE_POSITION'; address: string };
 
 export type AnalyzeResponse =
   | { ok: true; analysis: TokenAnalysis; risk: RiskResult; quality: QualityResult; mock: boolean }

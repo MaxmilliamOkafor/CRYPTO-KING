@@ -29,6 +29,7 @@ import {
   RECENT_MAX,
   WATCHLIST,
 } from '../config.ts';
+import { createLive } from './live.ts';
 import { classifyOutcome, computeAccuracy, computeLongHoldAccuracy, type LedgerEntry, type Outcome } from '../lib/outcomeLedger.ts';
 import { fetchDailyCandles, type Candle } from '../lib/geckoClient.ts';
 import { assessEarlyGem, computeGemPortfolio, stageForAge } from '../lib/earlyGem.ts';
@@ -87,6 +88,7 @@ import type {
   HealthResponse,
   PicksResponse,
   LiveFeedResponse,
+  LiveViewResponse,
   LongHoldAccuracyResponse,
   LongHoldLedgerEntry,
   LongHoldResponse,
@@ -177,6 +179,7 @@ async function handle(
   | GemsResponse
   | HealthResponse
   | PicksResponse
+  | LiveViewResponse
 > {
   switch (msg.type) {
     case 'ANALYZE_TOKEN':
@@ -254,6 +257,18 @@ async function handle(
       return trackGemManually(msg.address);
     case 'UNTRACK_GEM':
       return untrackGem(msg.address);
+    case 'GET_LIVE':
+      return { ok: true, view: await live.snapshot() };
+    case 'SET_POSITION':
+      if (!BASE58_RE.test(msg.address)) return { ok: false, error: 'Not a valid Solana address.' };
+      if (!(msg.entryMcap > 0)) return { ok: false, error: 'Enter the market cap you bought at.' };
+      await live.setPosition(msg.address, msg.symbol, msg.entryMcap, msg.amountUsd !== null && msg.amountUsd > 0 ? msg.amountUsd : null);
+      // Held coins also get the full rug re-scan every few minutes.
+      void keepAlive(() => watchToken(msg.address, msg.symbol));
+      return { ok: true, view: await live.snapshot() };
+    case 'CLOSE_POSITION':
+      await live.closePosition(msg.address);
+      return { ok: true, view: await live.snapshot() };
     case 'GET_LH_ACCURACY': {
       const entries = await loadLhLedger();
       return { ok: true, rows: computeLongHoldAccuracy(entries, LONG_HOLD.ledgerCheckDays), tracked: entries.length };
@@ -688,6 +703,40 @@ async function sweepWatchlist(): Promise<void> {
   }
 }
 
+/* ── ⚡ Live view ─────────────────────────────────────────────────────── */
+
+const PASSING = new Set<string>(['CANDIDATE', 'STRONG', 'WATCH', 'PROMISING']);
+
+const live = createLive({
+  async followed() {
+    const watched = (await loadWatchlist()).map((w) => ({ address: w.address, symbol: w.symbol, source: 'watch' as const }));
+    const mine = new Set(watched.map((w) => w.address));
+    const gems = (await loadGems()).gems
+      .filter((g) => g.status === 'ACTIVE' && !mine.has(g.address))
+      .sort((a, b) => Number(PASSING.has(b.verdict)) - Number(PASSING.has(a.verdict)) || (b.score ?? 0) - (a.score ?? 0))
+      .map((g) => ({ address: g.address, symbol: g.symbol, source: 'gem' as const, passes: PASSING.has(g.verdict), blocker: null }));
+    return [...watched, ...gems];
+  },
+  async history(address) {
+    return (await loadGems()).gems.find((g) => g.address === address)?.snapshots ?? (await loadNursery()).get(address)?.h ?? [];
+  },
+  async check(address) {
+    const out = await assessLongHoldFor(address);
+    if (!out) return null;
+    const rooted = out.early.stage === 'ROOTED';
+    const passes = PASSING.has(rooted ? out.result.tier : out.early.verdict);
+    return { passes, blocker: passes ? null : ((rooted ? out.result.disqualifiers[0] : out.early.disqualifiers[0]) ?? null) };
+  },
+  measure: measureNow,
+  notify(id, title, message) {
+    chrome.notifications.create(`ck-gem-${id}`, { type: 'basic', iconUrl: ICON_URL, title, message, priority: 2 });
+  },
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === 'ck-live' && !MOCK_MODE) live.attach(port);
+});
+
 /**
  * Create each alarm ONLY if it's missing. Calling alarms.create() for an alarm
  * that exists resets its timer — and since the worker wakes every minute, an
@@ -719,6 +768,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     void keepAlive(runRadarSweep);
   } else if (alarm.name === 'ck-gems') {
     void keepAlive(runGemTick);
+    void keepAlive(() => live.minute());
     // Keep spotting seeds even when no panel is open: the feed sweep is what
     // feeds the spotter, so run one if nothing has polled it recently.
     // Constant: a sweep at least every minute so no launch slips past while

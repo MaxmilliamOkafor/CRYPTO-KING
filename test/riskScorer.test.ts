@@ -21,7 +21,12 @@ import { assessEarlyGem, computeGemPortfolio, heldThroughDip, stageForAge, type 
 import { assessFlow, holderPace, priceMove } from '../lib/activity.ts';
 import { isWalletAddress } from '../lib/ed25519.ts';
 import { ownTelegram, ownWebsite, ownX } from '../lib/socials.ts';
-import { curveProgressFromPrice, parseJupToken, realBuyers, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
+import { judge, type LiveTick, type SignalContext } from '../lib/signals.ts';
+import { addTick, emptySeries, sparkline } from '../lib/liveSeries.ts';
+import { dueCheck, scoreAlerts, type AlertEntry } from '../lib/alertLog.ts';
+import { parseMoney } from '../content/liveView.ts';
+import { deepestByMint } from '../lib/dexscreenerClient.ts';
+import { curveProgressFromLiquidity, parseJupToken, realBuyers, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
 import { emptyGmgnData } from '../lib/gmgnClient.ts';
 import { mergeSources } from '../lib/merge.ts';
 import { due, plant, prune, whyDrop, type Nursery } from '../lib/nursery.ts';
@@ -1023,7 +1028,7 @@ test('DEV RECORD: a coin farmer is never a top pick; a shared launch service is 
   const merged = (devMints: number) =>
     mergeSources({
       address: LIVE.established.id, gmgn: emptyGmgnData(), solana: { mint: null, holders: null, decimals: null, status: 'disabled' },
-      jup: parseJupToken({ ...LIVE.established, audit: { ...LIVE.established.audit, devMints, devMigrations: 5 } }, 60),
+      jup: parseJupToken({ ...LIVE.established, audit: { ...LIVE.established.audit, devMints, devMigrations: 5 } }),
       audit: parseRugcheckReport(LIVE.rugTWO), dex: null, sellQuote: null,
     }).deployer!;
   assert.equal(merged(40).priorLaunches, 39);
@@ -1114,7 +1119,7 @@ test('MERGE: no launchpad = own pool; a drained pool reads as dead, not as missi
   const at = Date.now();
   const raw = { ...LIVE.onCurve, createdAt: new Date(at - 10 * 60_000).toISOString() } as Record<string, unknown>;
   const merged = (x: Record<string, unknown>) =>
-    mergeSources({ address: String(x.id), gmgn: emptyGmgnData(), solana: { mint: null, holders: null, decimals: null, status: 'disabled' }, jup: parseJupToken(x, 60, at), audit: { ...EMPTY_AUDIT }, dex: null, sellQuote: null, now: at });
+    mergeSources({ address: String(x.id), gmgn: emptyGmgnData(), solana: { mint: null, holders: null, decimals: null, status: 'disabled' }, jup: parseJupToken(x, at), audit: { ...EMPTY_AUDIT }, dex: null, sellQuote: null, now: at });
   assert.equal(merged(raw).ownPool, false);
   const { launchpad: _l, graduatedPool: _g, graduatedAt: _a, ...own } = raw;
   assert.equal(merged(own).ownPool, true);
@@ -1212,7 +1217,7 @@ const st = (over: Partial<JupStats> = {}): JupStats => ({
   priceChange: 3, holderChange: 5, volumeUsd: 60_000, organicVolumeUsd: 4_000, buys: 240, sells: 140, traders: 300, organicBuyers: 20, netBuyers: 30, ...over,
 });
 const jt = (over: Partial<JupToken> = {}): JupToken => ({
-  ...parseJupToken(LIVE.established, 60)!,
+  ...parseJupToken(LIVE.established)!,
   marketCapUsd: 300_000, liquidityUsd: 35_000, holderCount: 1200, top10Pct: 22, devPct: 0, launchpad: 'pump.fun', graduated: true,
   h1: st(), h6: st(), h24: st({ priceChange: 25, holderChange: 12, volumeUsd: 350_000, organicBuyers: 45 }), ...over,
 });
@@ -1255,7 +1260,7 @@ test('RADAR: ranking puts the best first — real buyers, holder growth, spread,
 /* ── Live data shapes: real responses captured from the APIs (Dec 2026) ─── */
 
 test('LIVE Jupiter: an established coin parses completely', () => {
-  const j = parseJupToken(LIVE.established, 60)!;
+  const j = parseJupToken(LIVE.established)!;
   assert.equal(j.symbol, 'TWO');
   assert.equal(j.graduated, true);
   assert.equal(j.curveProgressPct, 100);
@@ -1271,31 +1276,23 @@ test('LIVE Jupiter: an established coin parses completely', () => {
 });
 
 test('LIVE Jupiter: Mayhem, suspicious, live-authority and on-curve coins are recognised', () => {
-  const m = parseJupToken(LIVE.mayhem, 60)!;
+  const m = parseJupToken(LIVE.mayhem)!;
   assert.equal(m.mayhem, true);
   assert.equal(m.curveProgressPct, null, 'the standard curve formula does not apply');
-  assert.equal(parseJupToken(LIVE.suspicious, 60)!.suspicious, true);
-  const a = parseJupToken(LIVE.liveAuthority, 60)!;
+  assert.equal(parseJupToken(LIVE.suspicious)!.suspicious, true);
+  const a = parseJupToken(LIVE.liveAuthority)!;
   assert.equal(a.mintAuthorityActive, true);
   assert.equal(a.freezeAuthorityActive, true);
-  const c = parseJupToken(LIVE.onCurve, 60)!;
+  const c = parseJupToken(LIVE.onCurve)!;
   assert.equal(c.graduated, false);
   assert.ok(c.curveProgressPct! > 50 && c.curveProgressPct! < 100, `${c.curveProgressPct}`);
-  assert.equal(parseJupToken({}, 60), null);
-  assert.equal(parseJupToken({ id: 'nope' }, 60), null);
-});
-
-test('curve progress matches the on-chain reading; impossible prices are unknown', () => {
-  assert.ok(Math.abs(curveProgressFromPrice((30 * 60) / 1.073e9, 60)!) < 1e-6, 'launch price = 0%');
-  const p = (sol: number) => (((30 + sol) ** 2) / (30 * 1.073e9)) * 60;
-  assert.ok(Math.abs(curveProgressFromPrice(p(42.5), 60)! - 50) < 1e-6);
-  assert.equal(curveProgressFromPrice(1e-7, 60), null, 'below the launch price → not this curve');
-  assert.equal(curveProgressFromPrice(null, 60), null);
+  assert.equal(parseJupToken({}), null);
+  assert.equal(parseJupToken({ id: 'nope' }), null);
 });
 
 test('LIVE RugCheck: pools are not whales, authorities come from the right field, hidden fee is found', () => {
   const two = parseRugcheckReport(LIVE.rugTWO);
-  const jup = parseJupToken(LIVE.established, 60)!;
+  const jup = parseJupToken(LIVE.established)!;
   assert.ok(Math.abs(two.holders!.top10Pct! - jup.top10Pct!) < 1, `RugCheck ${two.holders!.top10Pct} vs Jupiter ${jup.top10Pct}`);
   assert.equal(two.mint!.mintAuthorityActive, false);
   assert.equal(two.mint!.transferFeeBps, 0);
@@ -1315,7 +1312,7 @@ test('LIVE merge: a coin gets a full, consistent picture without any API key', (
     address: LIVE.established.id,
     gmgn: emptyGmgnData(),
     solana: { mint: null, holders: null, decimals: null, status: 'disabled' },
-    jup: parseJupToken(LIVE.established, 60),
+    jup: parseJupToken(LIVE.established),
     audit: parseRugcheckReport(LIVE.rugTWO),
     dex: null,
     sellQuote: null,
@@ -1582,6 +1579,118 @@ test('V2 sizing: a ceiling from YOUR bankroll, smaller for newer coins, capped b
   assert.equal(planPosition(1000, 2, 'young', null).notes.some((n) => /50 such losses in a row/.test(n)), true);
   assert.ok(planPosition(10_000, 2, 'young', null).maxUsd! <= 200, 'a ceiling never rounds up');
 });
+
+/* ── pump.fun curves and PumpSwap, checked against on-chain accounts ────── */
+
+test('curve progress is right whatever the curve is priced in', () => {
+  // Real coins, Dec 2026: Jupiter's price and liquidity vs the curve account.
+  const near = (liq: number, mcap: number, chain: number, name: string) => {
+    const p = curveProgressFromLiquidity(liq, mcap / 1e9)!;
+    assert.ok(Math.abs(p - chain) < 1.5, `${name}: ${p.toFixed(1)} vs ${chain} on-chain`);
+  };
+  near(6444, 21583, 91.3, 'XMASEVE (SOL)');
+  near(8557, 21459, 59.7, 'Etchz (ZEC)');
+  near(7151, 14973, 43.5, 'VTC (WBTC)');
+  near(6532, 12268, 35.8, 'ZPAY (ZEC)');
+  near(3710, 7086, 37.4, 'JINGLEBALL (SOL)');
+  assert.equal(curveProgressFromLiquidity(null, 1e-5), null);
+  assert.equal(curveProgressFromLiquidity(500, 1e-5), null, '50M coins left is no pump.fun curve');
+});
+
+test('"9 buys and no sells" is zero sells, not unknown; an empty window stays unknown', () => {
+  const j = parseJupToken({ ...LIVE.onCurve, stats5m: { numBuys: 9, numTraders: 4 }, stats1h: {} })!;
+  assert.deepEqual([j.m5.buys, j.m5.sells, j.m5.netBuyers], [9, 0, 0]);
+  assert.deepEqual([j.h1.buys, j.h1.sells, j.h1.netBuyers], [null, null, null]);
+});
+
+test("a stranger's dust pool never stands in for the coin's real market", () => {
+  const pair = (dexId: string, usd: number | null) => ({ chainId: 'solana', dexId, baseToken: { address: 'M' }, ...(usd === null ? {} : { liquidity: { usd } }) });
+  const best = (...p: unknown[]) => (deepestByMint(p).get('M') as { dexId: string }).dexId;
+  assert.equal(best(pair('meteora', 0), pair('pumpswap', null), pair('pumpfun', null)), 'pumpswap', 'just graduated');
+  assert.equal(best(pair('meteora', 1.02), pair('pumpfun', null)), 'pumpfun', 'still on the curve');
+  assert.equal(best(pair('pumpfun', null), pair('pumpswap', 8192)), 'pumpswap');
+  assert.equal(best(pair('pumpswap', 9000), pair('raydium', 20000)), 'raydium', 'real depth still wins');
+});
+
+/* ── ⚡ Live signals ─────────────────────────────────────────────────────── */
+
+const MIN = 60_000;
+/** A steady, growing coin measured every 15s for `mins`; `f` bends it. */
+const track = (mins: number, f: (t: number, x: LiveTick) => Partial<LiveTick> = () => ({})): LiveTick[] =>
+  Array.from({ length: mins * 4 + 1 }, (_, i) => {
+    const t = i / 4;
+    const x: LiveTick = { t: t * MIN, mcap: 50_000, liquidity: 15_000, holders: 300, devPct: 3, buys: 40, sells: 30, netBuyers: 12 };
+    return { ...x, ...f(t, x) };
+  });
+
+test('signals: danger is named, with its reason', () => {
+  const ok = { passes: true };
+  const rule = (s: LiveTick[], c: SignalContext = ok) => { const r = judge(s, c); return `${r.kind}:${r.rule}`; };
+  assert.equal(rule(track(20)), 'CALM:calm');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { devPct: 0.5 } : {}))), 'EXIT:dev-sold');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { liquidity: 6_000 } : {}))), 'EXIT:liquidity', 'money out, price unchanged');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 32_000, liquidity: 12_000 } : {}))).startsWith('EXIT'), false, 'liquidity falling WITH the price is not a pull');
+  assert.equal(rule(track(20, (t) => ({ holders: Math.round(300 - t * 2) }))), 'EXIT:holders');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 20_000, liquidity: 9_000 } : {}))), 'EXIT:collapse');
+  assert.equal(rule(track(20, (t) => (t > 19 ? { mcap: null, liquidity: 0 } : {}))), 'EXIT:drained');
+  assert.notEqual(rule(track(20, (t) => (t === 20 ? { mcap: null, liquidity: 0 } : {}))), 'EXIT:drained', 'one bad reading is not a rug');
+  assert.equal(rule(track(20, () => ({ sells: 80, buys: 30, netBuyers: -9 }))), 'WARN:pressure');
+  assert.equal(judge([], ok).kind, 'WAIT');
+});
+
+test('signals: your own entry decides stop, trailing exit and profit', () => {
+  const at = (entryMcap: number, peakMcap = 50_000) => { const r = judge(track(20), { passes: true, entryMcap, peakMcap }); return `${r.kind}:${r.rule}`; };
+  assert.equal(at(100_000), 'EXIT:stop');
+  assert.equal(at(24_000), 'PROFIT:profit-2x');
+  assert.equal(at(9_000), 'PROFIT:profit-5x');
+  assert.equal(at(40_000, 120_000), 'EXIT:trail', 'was 3x, now 1.25x');
+  assert.equal(at(45_000), 'CALM:calm');
+  assert.match(judge(track(20), { passes: true, entryMcap: 25_000 }).reasons[0], /Selling 50%/);
+});
+
+test('signals: entry and dip calls need a passed check, real buyers and staying holders', () => {
+  const growing = track(20, (t) => ({ holders: Math.round(300 + t * 4) }));
+  assert.equal(judge(growing, { passes: true }).kind, 'ENTRY');
+  assert.equal(judge(growing, { passes: false, blocker: 'Dev holds 9%' }).kind, 'WAIT');
+  assert.equal(judge(growing, { passes: null }).kind, 'WAIT', 'unchecked is never an entry');
+  assert.equal(judge(growing.slice(0, 20), { passes: true }).kind, 'WAIT', 'five minutes is too little to judge');
+  assert.match(judge(track(20, (t) => ({ holders: Math.round(300 + t * 4), mcap: t > 12 ? 90_000 : 50_000 })), { passes: true }).title, /chasing/);
+  // High, −30%, floor held for 5 minutes, bouncing, holders still there.
+  const dip = (o: Partial<LiveTick> = {}) => track(20, (t) => ({ mcap: t < 8 ? 50_000 : t < 14 ? 35_000 : 37_500, liquidity: 13_000, holders: Math.round(300 + t), ...o }));
+  assert.equal(judge(dip(), { passes: true }).kind, 'DIP');
+  assert.notEqual(judge(dip({ netBuyers: -4 }), { passes: true }).kind, 'DIP', 'nobody buying it back');
+  assert.match(judge(track(20, (t) => ({ mcap: 50_000 - Math.max(0, t - 8) * 1_100, liquidity: 14_000 })), { passes: true }).title, /no floor yet/);
+});
+
+test('live series: an hour stays small, one absurd price is not believed', () => {
+  const s = emptySeries();
+  const tick = (t: number, mcap: number | null): LiveTick => ({ t, mcap, liquidity: null, holders: null, devPct: null, buys: null, sells: null, netBuyers: null });
+  for (let i = 0; i < 5400; i++) addTick(s, tick(i * 1000, 50_000 + i));
+  assert.ok(s.ticks.length < 420, `${s.ticks.length} points for 90 minutes at one a second`);
+  assert.ok(s.ticks[s.ticks.length - 1].t - s.ticks[0].t > 60 * MIN, 'still covers an hour');
+  addTick(s, tick(5400_000, 900_000));
+  assert.equal(s.ticks[s.ticks.length - 1].mcap, null, 'an 16x jump in a second waits for a second reading');
+  addTick(s, tick(5401_000, 55_500));
+  assert.equal(s.ticks[s.ticks.length - 1].mcap, 55_500);
+  addTick(s, tick(5402_000, 9_000));
+  addTick(s, tick(5403_000, 8_800));
+  assert.equal(s.ticks[s.ticks.length - 1].mcap, 8_800, 'a real crash is believed on the second reading');
+  assert.equal(sparkline(s).length, 40);
+});
+
+test('alert log: warnings are right when the price fell, entries when it rose', () => {
+  const e = (kind: 'EXIT' | 'ENTRY', at60: number | null): AlertEntry => ({ id: `${Math.random()}`, address: 'A', symbol: 'A', kind, rule: 'x', title: '', at: 0, mcap: 10, after: { '15': 1, '60': at60 } });
+  const s = scoreAlerts([e('EXIT', 0), e('EXIT', 0.5), e('EXIT', 1.4), e('ENTRY', 2), e('ENTRY', 0.9), e('ENTRY', null)]);
+  assert.deepEqual(s.map((x) => [x.kind, x.measured, x.right]), [['EXIT', 3, 2], ['ENTRY', 2, 1]]);
+  const fresh: AlertEntry = { ...e('EXIT', null), after: {} };
+  assert.equal(dueCheck(fresh, 10 * MIN), null);
+  assert.deepEqual(dueCheck(fresh, 16 * MIN), { min: 15, missed: false });
+  assert.deepEqual(dueCheck(fresh, 300 * MIN), { min: 15, missed: true }, 'the browser was closed: not counted');
+  assert.equal(parseMoney('45k'), 45_000);
+  assert.equal(parseMoney('$1.2M'), 1_200_000);
+  assert.equal(parseMoney('abc'), null);
+});
+
 
 console.log(`\n${passed} tests passed${failed ? `, ${failed} FAILED` : ''}.`);
 if (failed > 0) process.exitCode = 1;

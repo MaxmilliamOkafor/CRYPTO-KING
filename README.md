@@ -18,18 +18,35 @@ No keys, no wallet, no setup. After an update, press ↻ on the extension's card
 
 | Tab | What it shows |
 |---|---|
-| 🏆 **Picks** | One short list, best first: launches, young coins and coins you track. Only coins that pass their checks right now. ✓ = full background check done. |
+| 🏆 **Picks** | One short list. **Early low caps come first** (under $100k, under a day old), then coins further along. Only coins that pass their checks right now. ✓ = full background check done. |
 | 📡 **Launches** | Every new Solana launch, re-measured as it ages. Coins that pass come first, then the closest runners-up. |
 | 🏔 **Radar** | Coins 1 hour to 21 days old, $12k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
-| 💼 **Holds** | Coins being followed (automatically or by you), with alerts on milestones and when the reason to hold breaks. |
+| ⚡ **My coins** | Every coin you follow, **live**: price each second, holders, buyers and the dev's coins, your own profit, and alerts with reasons. |
 | 🔍 **Scan** | Any address you paste, plus the coins linked on the page. |
 
 Coins listed on the page itself also get a small score chip next to their name.
 
+## ⚡ My coins: the live board
+
+Open a coin and press **👁 Watch** or **💼 I bought this** (type the market cap you bought at; an amount is optional). Strong launches are added by themselves. Up to 30 coins.
+
+| Label | When it appears |
+|---|---|
+| 🔴 **Exit warning** | The dev sells · money leaves the pool · holders drop 8%+ in about 12 minutes · down 50% from the last hour's high · down 35% on what you paid · a 1.8×+ gain falls 40% from its peak · the pool is empty |
+| 🟠 **Careful** | Down 20% in 5 minutes, or far more selling than buying |
+| 💰 **Profit zone** | 2×, 3×, 5×, 10×… what you paid, with how much to sell to get your money back |
+| 🔵 **Dip holding** | Down 20%+, the low held for 3 minutes, holders stayed, buyers are back |
+| 🟢 **Entry zone** | Passes its background check, holders still growing, buyers ahead, not in a spike |
+
+- **These are rules, not predictions.** Danger is always decided first. Entry and dip labels only appear on coins that pass their check, after 9 minutes of watching.
+- **Every alert is logged and marked** against the price 15 minutes, 1 hour, 6 hours and a day later, so you can see on the board whether they have been right.
+- **How live:** the price is *asked for* every second. The free sources update it every few seconds to half a minute, and holders and the dev's coins about every 5 seconds. With the panel closed, coins are checked once a minute.
+- **Your entries stay in your browser.** Nothing is read from a wallet.
+
 ## How it works
 
-1. **Watch everything.** New launches from every launchpad are read every 10 seconds and re-measured on a schedule. Dead ones are dropped.
-2. **Launch score 🌱** (what a coin has *shown* so far): community 25, fair launch 30, real momentum 30, conviction 15.
+1. **Watch everything.** New launches from every launchpad are read every 10 seconds and re-measured on a schedule. Dead ones are dropped. Young coins that took off while Chrome was closed are caught up on.
+2. **Launch score 🌱** (what a coin has *shown* so far): community 25, fair launch 30, real momentum 30, conviction 15 (is it still gaining holders since first seen?).
 3. **Full check** on the best few: who holds it, can the supply be printed or your wallet frozen, is there a hidden sell tax, can liquidity be pulled, is there a way out, the dev's record.
 4. **King Grade 👑** (0–100%) after the full check. 80%+ needs a clean audit *and* real demand. 💎 marks those.
 5. **Staying Power 🏔** for coins 3+ days old: survival, community, distribution, liquidity, real demand, price resilience.
@@ -42,6 +59,14 @@ Coins listed on the page itself also get a small score chip next to their name.
 - The data is checked against live services and against each other: see [DATA_SOURCES.md](DATA_SOURCES.md).
 - The launch score was tested on real launches recorded on 24 December 2026: see **Backtest** below.
 - The dashboard keeps its own **report card**: what every pick did after 1, 7 and 30 days, losers included. **If that number stays below 1×, the picks aren't working. Believe it over any score.**
+
+### pump.fun and PumpSwap, checked against the blockchain
+
+131 real coins, 24 December 2026, compared with their on-chain accounts:
+
+- **Bonding curve:** progress is right to about 0.2 points (typical), including the many new curves priced in USDC, ZEC, WBTC or stock tokens instead of SOL.
+- **Graduated:** 46 of 46 were recognised, and all 46 PumpSwap pools had their liquidity burned.
+- **Mayhem mode:** 31 of 31 recognised.
 
 ### Backtest
 
@@ -83,7 +108,8 @@ npm run test:load  # both folders load in Chrome
 | `lib/jupiterTokens.ts`, `lib/rugcheckClient.ts`, `lib/merge.ts` | Data in, one picture out |
 | `lib/nursery.ts` | Which launches to keep watching |
 | `lib/earlyGem.ts`, `lib/longHold.ts`, `lib/radarScreen.ts`, `lib/riskScorer.ts`, `lib/kingGrade.ts` | Scoring (pure functions, unit-tested) |
-| `content/content.ts` | The panel and on-page chips |
+| `lib/signals.ts`, `lib/liveSeries.ts`, `lib/alertLog.ts`, `background/live.ts` | The live board: rules, history, marking, polling |
+| `content/content.ts`, `content/liveView.ts` | The panel and on-page chips |
 
 Optional: a free Helius key (toolbar icon → Turbo) adds a second opinion straight from the blockchain. An X API token adds automatic buzz counts.
 

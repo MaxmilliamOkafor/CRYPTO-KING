@@ -96,7 +96,7 @@ await sw.evaluate((WALLETS) => {
     }
     if (id === Y) return jup(Y, 'YNG', { days: 0.1, mcap: 700_000, liq: 80_000, vol: 60_000, people: 60, holders: 900 });
     if (id === BIG) return jup(BIG, 'STONK', { days: 54, mcap: 166_900_000, liq: 9_000_000, vol: 3_000_000, people: 900, holders: 50_000 });
-    if (id === G2) return jup(G2, 'GEM2', { days: 2, mcap: 600_000, liq: 90_000, vol: 700_000, people: 70, holders: 1_400 });
+    if (id === G2) return jup(G2, 'GEM2', { days: 2, mcap: sc.g2 ?? 600_000, liq: 90_000, vol: 700_000, people: 70, holders: 1_400, dev: sc.g2dev ?? 4 });
     if (id === S) return sc.graduated
       ? jup(S, 'SEED', { days: 1 / 12, mcap: 250_000, liq: 60_000, vol: 300_000, people: 90, holders: 900, dev: sc.devPct })
       : jup(S, 'SEED', { days: 1 / 12, mcap: 45_000, liq: 12_000, vol: 90_000, people: 80, holders: 460, dev: sc.devPct, curve: true, h1: { holderChange: 40 } });
@@ -112,7 +112,7 @@ await sw.evaluate((WALLETS) => {
     baseToken: { address: mint, symbol: sym, name: sym }, priceUsd: String(mcap / 1e9), marketCap: mcap, fdv: mcap,
     liquidity: { usd: liq }, volume: { h24: vol }, priceChange: { m5: 0.1, h1: 1.2, h6: 3, h24: 5 },
     txns: { h1: { buys: 120, sells: 90 } }, pairCreatedAt: now - ageDays * DAY });
-  const pairs = () => ({ [M]: pair(M, P, 'SURV', 600000, 4400000, 4000000, 'pumpswap', 18), [G2]: pair(G2, G2P, 'GEM2', 90000, 600000, 700000, 'pumpswap', 2),
+  const pairs = () => ({ [M]: pair(M, P, 'SURV', 600000, 4400000, 4000000, 'pumpswap', 18), [G2]: pair(G2, G2P, 'GEM2', 90000, sc.g2 ?? 600000, 700000, 'pumpswap', 2),
     ...(sc.graduated ? { [S]: pair(S, SP, 'SEED', 60000, 250000, 300000, 'pumpswap', 0.1) } : {}) });
 
   /* ── RPC (only reached with a Helius key) ── */
@@ -148,6 +148,7 @@ await sw.evaluate((WALLETS) => {
       return result === REFUSED ? [429, { error: 'Too many requests for a specific RPC call' }] : [200, { jsonrpc: '2.0', id: b.id, result }];
     }
     if (u.host === 'api.dexscreener.com') {
+      if (u.pathname.startsWith('/tokens/v1/solana/')) return [200, u.pathname.split('/').pop().split(',').map((m) => pairs()[m]).filter(Boolean)];
       if (u.pathname.startsWith('/latest/dex/tokens/')) {
         const ps = decodeURIComponent(u.pathname.split('/').pop()).split(',').map((m) => pairs()[m]).filter(Boolean);
         return [200, { schemaVersion: '1.0.0', pairs: ps.length ? ps : null }];
@@ -324,29 +325,61 @@ for (let i = 0; i < 30; i++) {
 console.log('=== HELD COIN DRAINED ===', (held.match(/"alerted":\[[^\]]*\]/) ?? ['no alert'])[0]);
 await sw.evaluate(() => { globalThis.__sc.drained = false; });
 
+// ── 7. ⚡ Live board: price every second, own entry, dev sells → exit alert ─────
+const clickTab = async (name) => {
+  const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+  let id = null;
+  const walk = (n) => {
+    const a = n.attributes ?? [];
+    for (let i = 0; i < a.length; i += 2) if (a[i] === 'data-tab' && a[i + 1] === name) id = n.nodeId;
+    (n.children ?? []).forEach(walk);
+    (n.shadowRoots ?? []).forEach(walk);
+  };
+  walk(root);
+  if (id === null) return false;
+  const { model } = await cdp.send('DOM.getBoxModel', { nodeId: id });
+  const q = model.content;
+  await page.mouse.click((q[0] + q[4]) / 2, (q[1] + q[5]) / 2);
+  await page.waitForTimeout(700);
+  return true;
+};
+const G2 = 'YoungGem2111111111111111111111111111111111';
+await page.bringToFront();
+await page.goto('https://gmgn.ai/trend');
+await page.waitForTimeout(2500);
+await pop.evaluate((a) => chrome.runtime.sendMessage({ type: 'SET_POSITION', address: a, symbol: 'GEM2', entryMcap: 400_000, amountUsd: 100 }), G2);
+await clickTab('holds');
+const board = async (re, tries = 20) => { let t = ''; for (let i = 0; i < tries; i++) { t = await shadowText(); if (re.test(t)) break; await page.waitForTimeout(500); } return t; };
+const live0 = await board(/600\.0k[\s\S]*Bought at/);
+const dexBefore = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
+await sw.evaluate(() => { globalThis.__sc.g2 = 713_000; });
+const t0 = Date.now();
+const live1 = await board(/713\.0k/);
+const lag = Date.now() - t0;
+await page.waitForTimeout(3000);
+const dexRate = ((await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length)) - dexBefore) / ((Date.now() - t0) / 1000);
+if (process.env.CK_SHOTS) { fs.mkdirSync(process.env.CK_SHOTS, { recursive: true }); await page.setViewportSize({ width: 1100, height: 900 }); await page.screenshot({ path: path.join(process.env.CK_SHOTS, '0-live.png') }); }
+await sw.evaluate(() => { globalThis.__sc.g2 = 820_000; });
+const live2 = await board(/PROFIT ZONE/);
+await sw.evaluate(() => { globalThis.__sc.g2dev = 0.5; });
+const live3 = await board(/ago \| 🔴 EXIT WARNING \| GEM2[^|]*\|[^|]*dev is selling/, 50);
+if (process.env.CK_SHOTS) await page.screenshot({ path: path.join(process.env.CK_SHOTS, '0-live-exit.png') });
+await clickTab('picks');
+await page.waitForTimeout(1500);
+const idle0 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
+await page.waitForTimeout(3000);
+const idle1 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
+const sold = await pop.evaluate((a) => chrome.runtime.sendMessage({ type: 'CLOSE_POSITION', address: a }), G2);
+console.log('\n=== ⚡ LIVE BOARD ===', `price change shown after ${lag}ms · ${dexRate.toFixed(2)} price checks a second · ${idle1 - idle0} while on another tab`);
+console.log('  ' + (live3.match(/Your coins, live[\s\S]{0,900}/) ?? ['(missing)'])[0].replace(/\s*\|\s*/g, ' | '));
+
 // Optional screenshots of the real panel: CK_SHOTS=<dir> npm run test:e2e
 if (process.env.CK_SHOTS) {
   const dir = process.env.CK_SHOTS;
   fs.mkdirSync(dir, { recursive: true });
   await page.setViewportSize({ width: 1100, height: 900 });
-  // The panel lives in a CLOSED shadow root — find nodes through the DevTools protocol.
-  const clickTab = async (name) => {
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    let id = null;
-    const walk = (n) => {
-      const a = n.attributes ?? [];
-      for (let i = 0; i < a.length; i += 2) if (a[i] === 'data-tab' && a[i + 1] === name) id = n.nodeId;
-      (n.children ?? []).forEach(walk);
-      (n.shadowRoots ?? []).forEach(walk);
-    };
-    walk(root);
-    if (id === null) return false;
-    const { model } = await cdp.send('DOM.getBoxModel', { nodeId: id });
-    const q = model.content;
-    await page.mouse.click((q[0] + q[4]) / 2, (q[1] + q[5]) / 2);
-    await page.waitForTimeout(700);
-    return true;
-  };
+  await page.goto(`https://gmgn.ai/sol/token/${M}`);
+  await page.waitForTimeout(4000);
   await page.screenshot({ path: path.join(dir, '1-card.png') });
   await page.goto('https://gmgn.ai/trend');
   await page.waitForTimeout(5000);
@@ -386,6 +419,13 @@ for (const site of ['gmgn.ai', 'pump.fun', 'dextools.io']) {
   check(chips[site].filter((c) => /\d/.test(c)).length === 2, `${site}: both listed coins get a score chip`);
   check(chips[site + ' full scans'] === 0, `${site}: chips are cheap (no full scan per coin)`);
 }
+check(/Bought at \| ?|Bought at/.test(live0) && /\+50\.0%/.test(live0) && /\$100 →/.test(live0), 'live board shows your own profit from the entry you typed');
+check(/713\.0k/.test(live1) && lag > 5 && lag < 4000, 'a price change reaches the board within seconds');
+check(dexRate > 0.7 && dexRate < 1.4, `prices are checked about once a second (${dexRate.toFixed(2)}/s)`);
+check(/PROFIT ZONE/.test(live2) && /Selling 49% would return/.test(live2), 'doubling your money shows the profit zone');
+check(/EXIT WARNING/.test(live3) && /The dev is selling: down from 4\.0% to 0\.5%/.test(live3), 'the dev selling raises an exit alert, over the profit zone');
+check(idle1 === idle0, 'the live feed stops when nobody is looking');
+check(sold.ok && sold.view.closed[0]?.symbol === 'GEM2' && sold.view.closed[0].exitMcap === 820_000, 'a finished position is kept with its result');
 const syms = radar.ok ? radar.rows.map((r) => r.symbol) : [];
 check(!syms.includes('STONK'), 'radar EXCLUDES the 54-day, $167M coin that already ran (the screenshot complaint)');
 check(!syms.includes('WASH'), 'radar screens out the bot-traded coin');

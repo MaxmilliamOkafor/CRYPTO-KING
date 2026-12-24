@@ -26,6 +26,13 @@ import type { AuditData } from './rugcheckClient.ts';
 import type { SolanaData } from './solanaClient.ts';
 import type { DeployerInfo, HolderInfo, MarketInfo, MintInfo, SocialInfo, TokenActivity, TokenAnalysis } from './types.ts';
 
+/** SOL, USDC, USDT: a pool priced in these moves only with the coin itself. */
+const PLAIN_QUOTES = new Set([
+  'So11111111111111111111111111111111111111112',
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+]);
+
 export interface MergeInput {
   address: string;
   gmgn: GmgnData;
@@ -101,9 +108,10 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
   const lpStatus = resolveLpStatus({
     gmgn: gmgn.lpStatus,
     pumpGraduated,
-    // On light scans there is no DexScreener lookup; a graduated pump.fun coin
-    // with real liquidity trades in its PumpSwap migration pool.
-    deepestDexId: dex?.dexId ?? (pumpGraduated === true && (jup?.liquidityUsd ?? 0) >= 3_000 ? 'pumpswap' : null),
+    // No DexScreener answer (light scan, or not listed yet): a graduated
+    // pump.fun coin trades in its migration pool, whose LP the protocol burns.
+    // Checked on-chain: 46 of 46 recent graduations.
+    deepestDexId: dex?.dexId ?? (pumpGraduated === true ? 'pumpswap' : null),
     // Of a drained pool only dust is left, and RugCheck calls that dust "locked".
     audit: audit.lpStatus === 'locked' && !onCurve && jup !== null && (jup.liquidityUsd ?? 0) < LIVE_STATE.deadLiquidityUsd ? null : audit.lpStatus,
   });
@@ -141,6 +149,7 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
         priceChange24h: jup?.h24.priceChange ?? dex?.priceChange24h ?? null,
         buys1h: jup?.h1.buys ?? dex?.buys1h ?? null,
         sells1h: jup?.h1.sells ?? dex?.sells1h ?? null,
+        pricedIn: dex?.quoteMint && !PLAIN_QUOTES.has(dex.quoteMint) ? (dex.quoteSymbol ?? 'another token') : null,
       }
     : null;
 

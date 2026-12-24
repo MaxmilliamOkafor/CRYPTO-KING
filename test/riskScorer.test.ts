@@ -1654,25 +1654,21 @@ test('signals: your own entry decides stop, trailing exit and profit', () => {
   assert.deepEqual(both.events.map((e) => e.rule), ['stop', 'dev-sold']);
 });
 
-test('signals: only facts and your own lines may pop up, patterns never do', () => {
+test('signals: only facts and your own lines may pop up', () => {
   for (const r of ['drained', 'dev-sold', 'liquidity', 'stop', 'trail', 'profit-2x']) assert.ok(popsUp(r), r);
-  for (const r of ['entry', 'dip', 'holders', 'falling', 'selling', 'calm']) assert.ok(!popsUp(r), r);
+  for (const r of ['holders', 'chasing', 'falling', 'selling', 'calm']) assert.ok(!popsUp(r), r);
   const old = (kind: 'EXIT' | 'WARN', rule: string): AlertEntry => ({ id: rule, address: 'A', symbol: 'A', kind, rule, title: '', at: 0, mcap: 10, after: {} });
-  assert.deepEqual(upgradeLog([old('EXIT', 'stop'), old('EXIT', 'dev-sold'), old('EXIT', 'collapse'), old('WARN', 'pressure'), old('EXIT', 'drained')]).map((e) => `${e.kind}:${e.rule}`), ['LIMIT:stop', 'WARN:dev-sold', 'EXIT:drained']);
+  assert.deepEqual(upgradeLog([old('EXIT', 'stop'), old('EXIT', 'dev-sold'), old('EXIT', 'collapse'), old('WARN', 'pressure'), old('WARN', 'entry'), old('EXIT', 'drained')]).map((e) => `${e.kind}:${e.rule}`), ['LIMIT:stop', 'WARN:dev-sold', 'EXIT:drained']);
 });
 
-test('signals: entry and dip calls need a passed check, real buyers and staying holders', () => {
+test('signals: no "buy" or "dip" label, only plain facts; a spike says do not chase', () => {
   const growing = track(20, (t) => ({ holders: Math.round(300 + t * 4) }));
-  assert.equal(judge(growing, { passes: true }).kind, 'ENTRY');
-  assert.equal(judge(growing, { passes: false, blocker: 'Dev holds 9%' }).kind, 'WAIT');
-  assert.equal(judge(growing, { passes: null }).kind, 'WAIT', 'unchecked is never an entry');
-  assert.equal(judge(growing.slice(0, 20), { passes: true }).kind, 'WAIT', 'five minutes is too little to judge');
-  assert.match(judge(track(20, (t) => ({ holders: Math.round(300 + t * 4), mcap: t > 12 ? 90_000 : 50_000 })), { passes: true }).title, /chasing/);
-  // High, −30%, floor held for 5 minutes, bouncing, holders still there.
-  const dip = (o: Partial<LiveTick> = {}) => track(20, (t) => ({ mcap: t < 8 ? 50_000 : t < 14 ? 35_000 : 37_500, liquidity: 13_000, holders: Math.round(300 + t), ...o }));
-  assert.equal(judge(dip(), { passes: true }).kind, 'DIP');
-  assert.notEqual(judge(dip({ netBuyers: -4 }), { passes: true }).kind, 'DIP', 'nobody buying it back');
-  assert.match(judge(track(20, (t) => ({ mcap: 50_000 - Math.max(0, t - 8) * 1_100, liquidity: 14_000 })), { passes: true }).title, /no floor yet/);
+  const say = (s: LiveTick[], c: SignalContext = { passes: true }) => { const r = judge(s, c); assert.deepEqual(r.events, []); return `${r.kind}:${r.rule} ${r.title}`; };
+  assert.match(say(growing), /^CALM:moving Holders growing: \d+ → 380\.$/);
+  assert.match(say(growing, { passes: false, blocker: 'Dev holds 9%' }), /^WAIT:wait .*Dev holds 9%/);
+  assert.match(say(growing, { passes: null }), /still running/);
+  assert.match(say(track(20, (t) => ({ mcap: t < 8 ? 50_000 : 37_500, liquidity: 13_000 }))), /^CALM:moving 25% below its recent high\.$/);
+  assert.match(say(track(20, (t) => ({ mcap: t > 12 ? 90_000 : 50_000 }))), /^WAIT:chasing Up 80% in 10 minutes: don't chase/);
 });
 
 test('live series: an hour stays small, one absurd price is not believed', () => {
@@ -1691,10 +1687,10 @@ test('live series: an hour stays small, one absurd price is not believed', () =>
   assert.equal(sparkline(s).length, 40);
 });
 
-test('alert log: warnings are right when the price fell, entries when it rose', () => {
-  const e = (kind: 'EXIT' | 'ENTRY', at60: number | null): AlertEntry => ({ id: `${Math.random()}`, address: 'A', symbol: 'A', kind, rule: 'x', title: '', at: 0, mcap: 10, after: { '15': 1, '60': at60 } });
-  const s = scoreAlerts([e('EXIT', 0), e('EXIT', 0.5), e('EXIT', 1.4), e('ENTRY', 2), e('ENTRY', 0.9), e('ENTRY', null)]);
-  assert.deepEqual(s.map((x) => [x.kind, x.measured, x.right]), [['EXIT', 3, 2], ['ENTRY', 2, 1]]);
+test('alert log: a warning was right when the price fell', () => {
+  const e = (kind: 'EXIT' | 'WARN', at60: number | null): AlertEntry => ({ id: `${Math.random()}`, address: 'A', symbol: 'A', kind, rule: 'x', title: '', at: 0, mcap: 10, after: { '15': 1, '60': at60 } });
+  const s = scoreAlerts([e('EXIT', 0), e('EXIT', 0.5), e('EXIT', 1.4), e('WARN', 2), e('WARN', 0.9), e('WARN', null)]);
+  assert.deepEqual(s.map((x) => [x.kind, x.measured, x.right]), [['EXIT', 3, 2], ['WARN', 2, 1]]);
   const fresh: AlertEntry = { ...e('EXIT', null), after: {} };
   assert.equal(dueCheck(fresh, 10 * MIN), null);
   assert.deepEqual(dueCheck(fresh, 16 * MIN), { min: 15, missed: false });

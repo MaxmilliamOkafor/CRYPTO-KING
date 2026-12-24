@@ -3,7 +3,7 @@
  *
  * Every alert is stored with the market cap at that moment and compared with
  * the price 15 minutes, 1 hour, 6 hours and a day later. A warning was right
- * when the price was lower afterwards; an entry or dip call when it was higher.
+ * when the price was lower afterwards.
  */
 
 import { LIVE } from '../config.ts';
@@ -22,12 +22,12 @@ export interface AlertEntry {
   after: Record<string, number | null>;
 }
 
-const isWarning = (k: CallKind) => k === 'EXIT' || k === 'WARN';
+const GONE = new Set(['pressure', 'collapse', 'dip', 'entry']);
 
-/** 3.2.0 logged stops and holder losses as EXIT, and two alerts that no longer exist. */
+/** Logs from 3.2.0/3.2.1: stops and holder losses were EXIT, and four alerts no longer exist. */
 export function upgradeLog(log: AlertEntry[]): AlertEntry[] {
   return log
-    .filter((e) => e.rule !== 'pressure' && e.rule !== 'collapse')
+    .filter((e) => !GONE.has(e.rule))
     .map((e) => (e.kind !== 'EXIT' || e.rule === 'drained' ? e : { ...e, kind: e.rule === 'stop' || e.rule === 'trail' ? ('LIMIT' as const) : ('WARN' as const) }));
 }
 
@@ -55,7 +55,7 @@ export interface AlertScore {
 /** Track record per kind of alert, at the horizon with the most to say. */
 export function scoreAlerts(log: AlertEntry[], minutes = 60): AlertScore[] {
   const out: AlertScore[] = [];
-  for (const kind of ['EXIT', 'WARN', 'DIP', 'ENTRY'] as const) {
+  for (const kind of ['EXIT', 'WARN'] as const) {
     const r = log
       .filter((e) => e.kind === kind)
       .map((e) => e.after[String(minutes)])
@@ -64,7 +64,7 @@ export function scoreAlerts(log: AlertEntry[], minutes = 60): AlertScore[] {
     if (!r.length) continue;
     const mid = r.length >> 1;
     const med = r.length % 2 ? r[mid] : (r[mid - 1] + r[mid]) / 2;
-    out.push({ kind, minutes, measured: r.length, right: r.filter((v) => (isWarning(kind) ? v < 1 : v > 1)).length, medianPct: (med - 1) * 100 });
+    out.push({ kind, minutes, measured: r.length, right: r.filter((v) => v < 1).length, medianPct: (med - 1) * 100 });
   }
   return out;
 }

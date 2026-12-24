@@ -814,11 +814,6 @@ export const SIGNALS = {
   sellHeavy: 1.5,
   profitMultiple: 2,
   profitSteps: [2, 3, 5, 10, 25, 50, 100],
-  minWatchMs: 9 * 60_000,
-  minNetBuyers: 5,
-  dipMinPct: 20,
-  dipHeldMs: 3 * 60_000,
-  dipBouncePct: 4,
   chasingPct: 60,
 } as const;
 

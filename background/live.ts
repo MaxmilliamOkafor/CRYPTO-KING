@@ -58,7 +58,7 @@ const CLOSED = 'ck:closed';
 const LOG = 'ck:alert-log';
 const SESSION = 'ck:live';
 const CHECK_EVERY_MS = 10 * 60_000;
-const ORDER: Record<CallKind, number> = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, DIP: 4, ENTRY: 5, CALM: 6, WAIT: 7 };
+const ORDER: Record<CallKind, number> = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, CALM: 4, WAIT: 5 };
 
 export function createLive(deps: LiveDeps) {
   const coins = new Map<string, Coin>();

@@ -15,7 +15,6 @@ export const LIVE_STYLES = `
   .lv-row + .lv-row { border-top-color: #232833; }
   .lv-row.LIMIT, .lv-row.EXIT { border-color: #8a1f1f; background: #221214; }
   .lv-row.PROFIT { border-color: #8a6a10; background: #211b0e; }
-  .lv-row.ENTRY, .lv-row.DIP { border-color: #24563a; background: #111c17; }
   .lv-top { display: flex; align-items: center; gap: 7px; }
   .lv-sym { font-weight: 800; font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
   .lv-sym:hover { text-decoration: underline; }
@@ -105,9 +104,8 @@ function posHtml(c: LiveCoin): string {
 }
 
 function scoreLine(s: AlertScore): string {
-  const what: Partial<Record<CallKind, string>> = { EXIT: 'empty-pool alerts', WARN: 'heads-ups', DIP: 'dip patterns', ENTRY: 'still-growing patterns' };
-  const down = s.kind === 'EXIT' || s.kind === 'WARN';
-  return `<div>${s.measured} ${what[s.kind]}: price was ${down ? 'lower' : 'higher'} an hour later in <b>${s.right}</b> (typical move ${signed(s.medianPct)})</div>`;
+  const what: Partial<Record<CallKind, string>> = { EXIT: 'empty-pool alerts', WARN: 'heads-ups' };
+  return `<div>${s.measured} ${what[s.kind]}: price was lower an hour later in <b>${s.right}</b> (typical move ${signed(s.medianPct)})</div>`;
 }
 
 function closedLine(closed: ClosedPosition[]): string {
@@ -242,7 +240,7 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
 export const LIVE_PANE_HTML = `
   <div class="scan-section">
     <div class="scan-head"><span class="live-dot"></span><span class="t">⚡ Your coins, live</span></div>
-    <div class="grade-legend">Price is checked <b>every second</b>, holders, buyers and the dev's coins about every 5 seconds. Labels say <b>what happened</b>, not what comes next. Ones marked <b>untested</b> have not been shown to predict the price.</div>
+    <div class="grade-legend">Price is checked <b>every second</b>, holders, buyers and the dev's coins about every 5 seconds. Labels say <b>what happened</b>, not what comes next. There are no "buy now" labels: we tested them and they were no better than chance.</div>
     <div class="lv-status">Connecting…</div>
     <div class="lv-list"></div>
   </div>

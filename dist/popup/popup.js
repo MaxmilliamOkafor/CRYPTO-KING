@@ -254,11 +254,6 @@ var SIGNALS = {
   sellHeavy: 1.5,
   profitMultiple: 2,
   profitSteps: [2, 3, 5, 10, 25, 50, 100],
-  minWatchMs: 9 * 6e4,
-  minNetBuyers: 5,
-  dipMinPct: 20,
-  dipHeldMs: 3 * 6e4,
-  dipBouncePct: 4,
   chasingPct: 60
 };
 var DISCLAIMER = "Meme coins are extremely speculative and frequently go to zero. This tool reduces some risks; it cannot detect all scams and does not guarantee profits. Only risk money you can afford to lose. Not financial advice.";

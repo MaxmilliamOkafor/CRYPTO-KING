@@ -36,9 +36,9 @@ Open a coin and press **👁 Watch** or **💼 I bought this** (type the market 
 | 🎯 **Your limit hit** | Down 35% on what you paid, or a 1.8×+ gain has fallen 40% from its best since you bought | Yes |
 | 🟠 **Heads up** | The dev sold · money left the pool · holders dropped 8%+ in about 12 minutes | Dev and pool only |
 | 💰 **Profit target** | 2×, 3×, 5×, 10×… what you paid, with how much to sell to get your money back | Yes |
-| 🔵 **Dip holding · untested** | Down 20%+, the low held for 3 minutes, holders stayed, buyers are back | No |
-| 🟢 **Still growing · untested** | Passes its background check, holders growing, buyers ahead, not in a spike | No |
 
+- **There is no "buy now" or "buy the dip" label.** We built both, tested them, and they were no better than chance.
+- **Up 60%+ in 10 minutes shows "don't chase it"**, the one price pattern that held up in the test.
 - **These say what happened, not what comes next.** What is really known about each one is under [Do the alerts work?](#do-the-alerts-work)
 - **Every alert is logged and marked** against the price 15 minutes, 1 hour, 6 hours and a day later, so you can see on the board whether they have been right.
 - **How live:** the price is *asked for* every second. The free sources update it every few seconds to half a minute, and holders and the dev's coins about every 5 seconds. With the panel closed, coins are checked once a minute.
@@ -71,17 +71,23 @@ Open a coin and press **👁 Watch** or **💼 I bought this** (type the market 
 
 ### Do the alerts work?
 
-Tested on 24 December 2026, each compared with ordinary moments of similar coins. An alert only counts as working if the difference is bigger than chance.
+Tested on 24 December 2026 on 189 coins with minute-by-minute prices and 278 launches with holder and buyer counts. Each alert was compared with ordinary moments: for price rules, moments of the same age and with the same recent swings. The pass mark was set before looking: at least 30 cases on 15 coins, and a difference bigger than chance (95%).
 
 | Alert | What the test showed | Result |
 |---|---|---|
 | Pool empty | 31 of 31 coins stayed dead | **Kept** |
-| Dev sold | 42 cases: 40% then halved within minutes, and so did 40% of coins whose dev had not sold | Kept as a fact, no longer called an exit warning |
-| Fast drop / heavy selling ("Careful") | 11 alerts in a 15-minute live run on 24 coins: 5 were higher afterwards, 5 lower, 1 not measured | **Removed**, now plain text |
-| Down 50% from its high | No sign that it falls further than usual; few examples | **Removed** |
-| Your stop, trailing profit and target | They follow your own price, so there is nothing to predict | Kept, labelled as your limits |
-| Money leaving the pool, holders leaving | Too few examples | Kept as facts |
-| Dip holding, still growing | Too few examples | Marked **untested**, never pop up |
+| Up 60%+ in 10 minutes (new launches) | 27% halved within 15 minutes, against 18% normally (110 cases) | **Kept** as "don't chase it" |
+| Fast drop / heavy selling | New launches: 11% then halved against 9% normally (95 cases): chance. Older coins: more often went up | **Removed**, plain text |
+| Down 50% from its high | 12% then halved, 12% normally (52 cases) | **Removed** |
+| Dip holding | The price shape: no difference in 281 cases. The full rule: 26 cases, lower 10 minutes later in 62% | **Removed** |
+| Entry / still growing | No real difference after 30 minutes (43 cases). A small lead at 10 minutes disappears once coins that vanished are counted | **Removed**, plain text |
+| Dev sold | 40% then halved, and so did 40% of coins whose dev still held (42 cases) | Kept as a fact, not an exit warning |
+| Money leaving the pool, holders leaving | Too few cases to judge | Kept as facts |
+| Your stop, trailing profit, target | Your own lines, not forecasts | Kept, labelled as your limits |
+
+**About the stop at −35%:** an hour after it was hit, new launches were lower in 36% of cases, against 56% normally. Falling that far was more often followed by a small recovery than by a further fall. Treat it as "look at this coin", not "sell".
+
+**What this can't tell you:** one day, mostly the first hours of a coin's life, nothing about holding for weeks. Older coins in the test are ones that survived.
 
 ### Backtest
 

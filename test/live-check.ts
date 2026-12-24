@@ -1,7 +1,7 @@
 /**
  * test/live-check.ts — are the REAL data sources still telling the truth?
  *
- *   npm run test:live      (needs internet; ~20 s; no keys)
+ *   npm run test:live      (needs internet; ~45 s; no keys)
  *
  * Unit and browser tests use captured responses, so they stay green even if an
  * API changes tomorrow — which is exactly how pump.fun's shutdown went
@@ -11,7 +11,7 @@
 import { peekDexscreenerToken, primeDexscreenerTokens } from '../lib/dexscreenerClient.ts';
 import { fetchDailyCandles } from '../lib/geckoClient.ts';
 import { fetchSellQuote } from '../lib/jupiterClient.ts';
-import { fetchJupList, fetchJupRecent } from '../lib/jupiterTokens.ts';
+import { fetchJupList, fetchJupRecent, peekJupToken, primeJupTokens } from '../lib/jupiterTokens.ts';
 import { rugcheckAdapter } from '../lib/rugcheckClient.ts';
 
 let failed = 0;
@@ -27,7 +27,13 @@ const recent = (await fetchJupRecent()) ?? [];
 check(recent.length >= 10, 'newest launches arrive', `${recent.length} coins`);
 const ages = recent.filter((j) => j.createdMs !== null).map((j) => (now - (j.createdMs as number)) / 60_000);
 check(median(ages) < 10, 'they really are new', `median age ${median(ages).toFixed(1)} min`);
-check(recent.filter((j) => j.marketCapUsd !== null && j.holderCount !== null).length >= recent.length * 0.7, 'with market cap and holders');
+// They are seconds old and some figures are still being filled in. What counts
+// is what is there when the extension measures them again, before scoring.
+await new Promise((r) => setTimeout(r, 30_000));
+await primeJupTokens(recent.map((j) => j.mint), true);
+const again = recent.map((j) => peekJupToken(j.mint));
+const filled = again.filter((j) => j && j.marketCapUsd !== null && j.holderCount !== null).length;
+check(filled >= recent.length * 0.7, 'with market cap and holders half a minute later', `${filled} of ${recent.length}`);
 const curve = recent.filter((j) => j.curveProgressPct !== null && j.graduated === false);
 check(curve.length > 0, 'curve progress is readable', `${curve.length} coins`);
 

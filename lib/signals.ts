@@ -3,7 +3,7 @@
  *
  * Reads the live series of one coin (price every second or so, holders and
  * buyers every few seconds) and says what happened: the pool is empty, the dev
- * sold, the user's own stop or target was reached, or a pattern showed up.
+ * sold, or the user's own stop or target was reached.
  *
  * These are rules, not predictions, and every call carries its reasons. The
  * same function runs in the extension and in the backtest, and each alert it
@@ -32,10 +32,8 @@ export interface LiveTick {
  * LIMIT  the user's own line was crossed (stop, trailing profit).
  * WARN   something happened that they should know: a fact, not a forecast.
  * PROFIT a multiple of what they paid was reached.
- * DIP / ENTRY  a pattern. Not shown to predict anything (README, "Do the
- *        alerts work?"), so it says "untested" and never pops up.
  */
-export type CallKind = 'EXIT' | 'LIMIT' | 'WARN' | 'PROFIT' | 'DIP' | 'ENTRY' | 'CALM' | 'WAIT';
+export type CallKind = 'EXIT' | 'LIMIT' | 'WARN' | 'PROFIT' | 'CALM' | 'WAIT';
 
 export interface LiveEvent {
   kind: CallKind;
@@ -43,7 +41,7 @@ export interface LiveEvent {
   why: string;
 }
 
-/** Only facts and the user's own lines may interrupt them. Patterns stay on the board. */
+/** What may interrupt the user. Holders leaving is weaker evidence: board only. */
 export const popsUp = (rule: string): boolean => /^(drained|dev-sold|liquidity|stop|trail|profit-)/.test(rule);
 
 export interface LiveCall {
@@ -72,9 +70,7 @@ export const CALL_META: Record<CallKind, { label: string; color: string; text: s
   LIMIT: { label: '🎯 YOUR LIMIT HIT', color: '#8a1f1f', text: '#ffffff' },
   WARN: { label: '🟠 HEADS UP', color: '#8a4a10', text: '#ffffff' },
   PROFIT: { label: '💰 PROFIT TARGET', color: '#b8860b', text: '#1b1b18' },
-  DIP: { label: '🔵 DIP HOLDING · untested', color: '#1f4f8a', text: '#ffffff' },
-  ENTRY: { label: '🟢 STILL GROWING · untested', color: '#1f6d3f', text: '#ffffff' },
-  CALM: { label: 'NOTHING TO DO', color: '#2c303a', text: '#cfd3dc' },
+  CALM: { label: 'NO ALERT', color: '#2c303a', text: '#cfd3dc' },
   WAIT: { label: 'WAIT', color: '#2c303a', text: '#9aa1af' },
 };
 
@@ -164,46 +160,26 @@ export function judge(series: LiveTick[], ctx: SignalContext, c = SIGNALS): Live
     return { kind: events[0].kind, rule: events[0].rule, title: events[0].why, reasons: events.map((e) => e.why), events };
   }
 
-  /* ── Plain information: a fast fall or heavy selling. Tested as an alert
-        and dropped: see the README. It still rules out the patterns below. ── */
+  /* ── Plain information, no alert. Fast falls, heavy selling, "still growing"
+        and "dip holding" were alerts once: tested, no better than chance
+        (README, "Do the alerts work?"). ─────────────────────────────── */
+  const calm = (rule: string, title: string): LiveCall => ({ kind: 'CALM', rule, title, reasons: [], events: [] });
+  // The one pattern that did hold up in the test, so it is said first.
+  const m10 = before(series, 'mcap', 10 * 60_000);
+  if (m10 && pct(mcap!, m10) >= c.chasingPct) {
+    return { ...wait(`Up ${Math.round(pct(mcap!, m10))}% in 10 minutes: don't chase it. New launches that jumped like this halved within 15 minutes more often than others (27% against 18% in our test).`), rule: 'chasing' };
+  }
+  const m5 = before(series, 'mcap', 5 * 60_000);
+  const move5 = m5 ? pct(mcap!, m5) : null;
+  if (move5 !== null && move5 <= -c.fastDropPct) return calm('falling', `Down ${Math.round(-move5)}% in 5 minutes.`);
   const buys = latest(series, 'buys', c.staleMs);
   const sells = latest(series, 'sells', c.staleMs);
-  const net = latest(series, 'netBuyers', c.staleMs);
-  const m5 = before(series, 'mcap', 5 * 60_000);
-  const move5 = m5 && mcap !== null ? pct(mcap, m5) : null;
-  const calm = (rule: string, title: string, reasons: string[] = []): LiveCall => ({ kind: 'CALM', rule, title, reasons, events: [] });
-  if (move5 !== null && move5 <= -c.fastDropPct) return calm('falling', `Down ${Math.round(-move5)}% in 5 minutes.`);
   if (buys !== null && sells !== null && buys + sells >= c.minTrades && sells > buys * c.sellHeavy) return calm('selling', `Mostly selling: ${sells} sells to ${buys} buys in 5 minutes.`);
 
-  /* ── In: only for coins that pass their check ─────────────────────── */
-  const pattern = (kind: CallKind, rule: string, reasons: string[]): LiveCall => ({ kind, rule, title: reasons[0], reasons, events: [{ kind, rule, why: reasons.join(' ') }] });
-  const span = priced.length > 1 ? end - priced[0].t : 0;
   if (ctx.passes === null) return wait('Background check still running.');
   if (!ctx.passes) return wait(ctx.blocker ? `Doesn't pass its check: ${ctx.blocker}` : "Doesn't pass its background check.");
-  if (span < c.minWatchMs) return wait(`Watching it for ${Math.round(c.minWatchMs / 60_000)} minutes before judging.`);
-  const buying = net !== null && net >= c.minNetBuyers;
-  const holdersSteady = holderMove !== null && holderMove >= 0;
-
-  const sinceHigh = recent(c.highWindowMs);
-  const highAt = sinceHigh.findIndex((p) => p.mcap === high);
-  const low = Math.min(...sinceHigh.slice(highAt).map((p) => p.mcap));
-  const lowAt = sinceHigh.slice(highAt).find((p) => p.mcap === low)?.t ?? end;
-  if (low <= high * (1 - c.dipMinPct / 100)) {
-    const why = [`${Math.round((1 - low / high) * 100)}% dip from its recent high.`];
-    if (end - lowAt >= c.dipHeldMs && mcap! >= low * (1 + c.dipBouncePct / 100) && fromHigh <= -c.dipMinPct / 2) {
-      if (holdersSteady && buying) {
-        why.push(`Holders stayed (${n0(holdersThen!)} → ${n0(holders!)}).`, `${n0(net!)} more wallets buying than selling.`, `Up ${Math.round(pct(mcap!, low))}% from the low.`);
-        return pattern('DIP', 'dip', why);
-      }
-      return calm('dip-unsure', `${why[0]} Off its low, but buyers are not back yet.`);
-    }
-    if (fromHigh <= -c.dipMinPct) return wait('Dipping: no floor yet.');
-  }
-
-  const m10 = before(series, 'mcap', 10 * 60_000);
-  if (m10 && pct(mcap!, m10) >= c.chasingPct) return wait(`Up ${Math.round(pct(mcap!, m10))}% in 10 minutes: buying now is chasing.`);
-  if (holderMove !== null && holderMove >= c.holdersGrowingPct && buying && fromHigh > -c.dipMinPct) {
-    return pattern('ENTRY', 'entry', [`Holders ${n0(holdersThen!)} → ${n0(holders!)}.`, `${n0(net!)} more wallets buying than selling.`, 'Not in the middle of a spike.']);
-  }
-  return calm('calm', 'Steady. Nothing to act on.');
+  const seen: string[] = [];
+  if (fromHigh <= -c.fastDropPct) seen.push(`${Math.round(-fromHigh)}% below its recent high.`);
+  if (holderMove !== null && holderMove >= c.holdersGrowingPct) seen.push(`Holders growing: ${n0(holdersThen!)} → ${n0(holders!)}.`);
+  return seen.length ? calm('moving', seen.join(' ')) : calm('calm', 'Nothing to report right now.');
 }

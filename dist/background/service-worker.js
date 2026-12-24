@@ -603,18 +603,13 @@ var SIGNALS = {
   sellHeavy: 1.5,
   profitMultiple: 2,
   profitSteps: [2, 3, 5, 10, 25, 50, 100],
-  minWatchMs: 9 * 6e4,
-  minNetBuyers: 5,
-  dipMinPct: 20,
-  dipHeldMs: 3 * 6e4,
-  dipBouncePct: 4,
   chasingPct: 60
 };
 
 // lib/alertLog.ts
-var isWarning = (k) => k === "EXIT" || k === "WARN";
+var GONE = /* @__PURE__ */ new Set(["pressure", "collapse", "dip", "entry"]);
 function upgradeLog(log) {
-  return log.filter((e) => e.rule !== "pressure" && e.rule !== "collapse").map((e) => e.kind !== "EXIT" || e.rule === "drained" ? e : { ...e, kind: e.rule === "stop" || e.rule === "trail" ? "LIMIT" : "WARN" });
+  return log.filter((e) => !GONE.has(e.rule)).map((e) => e.kind !== "EXIT" || e.rule === "drained" ? e : { ...e, kind: e.rule === "stop" || e.rule === "trail" ? "LIMIT" : "WARN" });
 }
 function dueCheck(e, now2, mins = LIVE.checkAfterMinutes) {
   for (const m of mins) {
@@ -627,12 +622,12 @@ function dueCheck(e, now2, mins = LIVE.checkAfterMinutes) {
 }
 function scoreAlerts(log, minutes = 60) {
   const out = [];
-  for (const kind of ["EXIT", "WARN", "DIP", "ENTRY"]) {
+  for (const kind of ["EXIT", "WARN"]) {
     const r = log.filter((e) => e.kind === kind).map((e) => e.after[String(minutes)]).filter((v) => typeof v === "number").sort((a, b) => a - b);
     if (!r.length) continue;
     const mid = r.length >> 1;
     const med = r.length % 2 ? r[mid] : (r[mid - 1] + r[mid]) / 2;
-    out.push({ kind, minutes, measured: r.length, right: r.filter((v) => isWarning(kind) ? v < 1 : v > 1).length, medianPct: (med - 1) * 100 });
+    out.push({ kind, minutes, measured: r.length, right: r.filter((v) => v < 1).length, medianPct: (med - 1) * 100 });
   }
   return out;
 }
@@ -1215,9 +1210,7 @@ var CALL_META = {
   LIMIT: { label: "\u{1F3AF} YOUR LIMIT HIT", color: "#8a1f1f", text: "#ffffff" },
   WARN: { label: "\u{1F7E0} HEADS UP", color: "#8a4a10", text: "#ffffff" },
   PROFIT: { label: "\u{1F4B0} PROFIT TARGET", color: "#b8860b", text: "#1b1b18" },
-  DIP: { label: "\u{1F535} DIP HOLDING \xB7 untested", color: "#1f4f8a", text: "#ffffff" },
-  ENTRY: { label: "\u{1F7E2} STILL GROWING \xB7 untested", color: "#1f6d3f", text: "#ffffff" },
-  CALM: { label: "NOTHING TO DO", color: "#2c303a", text: "#cfd3dc" },
+  CALM: { label: "NO ALERT", color: "#2c303a", text: "#cfd3dc" },
   WAIT: { label: "WAIT", color: "#2c303a", text: "#9aa1af" }
 };
 function latest(s, k, maxAge = Infinity) {
@@ -1286,42 +1279,23 @@ function judge(series, ctx, c = SIGNALS) {
     events.sort((a, b) => rank.indexOf(a.kind) - rank.indexOf(b.kind));
     return { kind: events[0].kind, rule: events[0].rule, title: events[0].why, reasons: events.map((e) => e.why), events };
   }
+  const calm = (rule, title) => ({ kind: "CALM", rule, title, reasons: [], events: [] });
+  const m10 = before(series, "mcap", 10 * 6e4);
+  if (m10 && pct2(mcap, m10) >= c.chasingPct) {
+    return { ...wait(`Up ${Math.round(pct2(mcap, m10))}% in 10 minutes: don't chase it. New launches that jumped like this halved within 15 minutes more often than others (27% against 18% in our test).`), rule: "chasing" };
+  }
+  const m5 = before(series, "mcap", 5 * 6e4);
+  const move5 = m5 ? pct2(mcap, m5) : null;
+  if (move5 !== null && move5 <= -c.fastDropPct) return calm("falling", `Down ${Math.round(-move5)}% in 5 minutes.`);
   const buys = latest(series, "buys", c.staleMs);
   const sells = latest(series, "sells", c.staleMs);
-  const net = latest(series, "netBuyers", c.staleMs);
-  const m5 = before(series, "mcap", 5 * 6e4);
-  const move5 = m5 && mcap !== null ? pct2(mcap, m5) : null;
-  const calm = (rule, title, reasons = []) => ({ kind: "CALM", rule, title, reasons, events: [] });
-  if (move5 !== null && move5 <= -c.fastDropPct) return calm("falling", `Down ${Math.round(-move5)}% in 5 minutes.`);
   if (buys !== null && sells !== null && buys + sells >= c.minTrades && sells > buys * c.sellHeavy) return calm("selling", `Mostly selling: ${sells} sells to ${buys} buys in 5 minutes.`);
-  const pattern = (kind, rule, reasons) => ({ kind, rule, title: reasons[0], reasons, events: [{ kind, rule, why: reasons.join(" ") }] });
-  const span = priced.length > 1 ? end - priced[0].t : 0;
   if (ctx.passes === null) return wait("Background check still running.");
   if (!ctx.passes) return wait(ctx.blocker ? `Doesn't pass its check: ${ctx.blocker}` : "Doesn't pass its background check.");
-  if (span < c.minWatchMs) return wait(`Watching it for ${Math.round(c.minWatchMs / 6e4)} minutes before judging.`);
-  const buying = net !== null && net >= c.minNetBuyers;
-  const holdersSteady = holderMove !== null && holderMove >= 0;
-  const sinceHigh = recent(c.highWindowMs);
-  const highAt = sinceHigh.findIndex((p) => p.mcap === high);
-  const low = Math.min(...sinceHigh.slice(highAt).map((p) => p.mcap));
-  const lowAt = sinceHigh.slice(highAt).find((p) => p.mcap === low)?.t ?? end;
-  if (low <= high * (1 - c.dipMinPct / 100)) {
-    const why = [`${Math.round((1 - low / high) * 100)}% dip from its recent high.`];
-    if (end - lowAt >= c.dipHeldMs && mcap >= low * (1 + c.dipBouncePct / 100) && fromHigh <= -c.dipMinPct / 2) {
-      if (holdersSteady && buying) {
-        why.push(`Holders stayed (${n0(holdersThen)} \u2192 ${n0(holders)}).`, `${n0(net)} more wallets buying than selling.`, `Up ${Math.round(pct2(mcap, low))}% from the low.`);
-        return pattern("DIP", "dip", why);
-      }
-      return calm("dip-unsure", `${why[0]} Off its low, but buyers are not back yet.`);
-    }
-    if (fromHigh <= -c.dipMinPct) return wait("Dipping: no floor yet.");
-  }
-  const m10 = before(series, "mcap", 10 * 6e4);
-  if (m10 && pct2(mcap, m10) >= c.chasingPct) return wait(`Up ${Math.round(pct2(mcap, m10))}% in 10 minutes: buying now is chasing.`);
-  if (holderMove !== null && holderMove >= c.holdersGrowingPct && buying && fromHigh > -c.dipMinPct) {
-    return pattern("ENTRY", "entry", [`Holders ${n0(holdersThen)} \u2192 ${n0(holders)}.`, `${n0(net)} more wallets buying than selling.`, "Not in the middle of a spike."]);
-  }
-  return calm("calm", "Steady. Nothing to act on.");
+  const seen = [];
+  if (fromHigh <= -c.fastDropPct) seen.push(`${Math.round(-fromHigh)}% below its recent high.`);
+  if (holderMove !== null && holderMove >= c.holdersGrowingPct) seen.push(`Holders growing: ${n0(holdersThen)} \u2192 ${n0(holders)}.`);
+  return seen.length ? calm("moving", seen.join(" ")) : calm("calm", "Nothing to report right now.");
 }
 
 // background/live.ts
@@ -1330,7 +1304,7 @@ var CLOSED = "ck:closed";
 var LOG = "ck:alert-log";
 var SESSION = "ck:live";
 var CHECK_EVERY_MS = 10 * 6e4;
-var ORDER = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, DIP: 4, ENTRY: 5, CALM: 6, WAIT: 7 };
+var ORDER = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, CALM: 4, WAIT: 5 };
 function createLive(deps) {
   const coins = /* @__PURE__ */ new Map();
   const ports = /* @__PURE__ */ new Set();

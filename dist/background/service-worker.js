@@ -784,6 +784,12 @@ function parseCandles(json) {
 }
 
 // lib/activity.ts
+function priceMove(change24h, ageHours) {
+  if (change24h === null) return null;
+  const x = 1 + change24h / 100;
+  const size = x >= 3 ? `${x >= 10 ? Math.round(x).toLocaleString("en-US") : x.toFixed(1)}\xD7` : `${change24h >= 0 ? "+" : ""}${Math.round(change24h)}%`;
+  return `${size} ${ageHours !== null && ageHours < 24 ? "since launch" : "in 24h"}`;
+}
 function assessFlow(volume24h, liquidity, a, t = ACTIVITY) {
   const volLiq = volume24h !== null && liquidity ? volume24h / liquidity : null;
   const people = a?.organicBuyers24h ?? null;
@@ -962,7 +968,10 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (pace === null) mo.unknown.push("holder growth");
   else {
     mo.score += pace >= t.strongHoldersPerHour * 4 ? 8 : pace >= t.strongHoldersPerHour ? 6 : pace >= t.okHoldersPerHour ? 3 : pace > 0 ? 1 : 0;
-    if (pace >= t.strongHoldersPerHour) mo.good.push(`Gaining about ${Math.round(pace).toLocaleString("en-US")} holders an hour.`);
+    if (pace >= t.strongHoldersPerHour)
+      mo.good.push(
+        ageHours !== null && ageHours < 0.5 && holders !== null ? `${holders.toLocaleString("en-US")} holders in its first ${Math.max(1, Math.round(ageHours * 60))} min.` : `Gaining about ${Math.round(pace).toLocaleString("en-US")} holders an hour.`
+      );
     else if (pace < 0) mo.bad.push("Losing holders this hour.");
   }
   const buys = a.market?.buys1h ?? null;
@@ -1382,7 +1391,7 @@ function quickScreen(j, ageDays, t = LONG_HOLD) {
   if (j.h24.priceChange !== null && j.h24.priceChange <= -50) return fail("Down 50%+ in 24h.");
   const steps = (v, table) => v === null ? 0 : table.find(([min]) => v >= min)?.[1] ?? 0;
   const rank = steps(people, [[80, 28], [40, 23], [20, 17], [8, 9], [3, 4]]) + steps(j.h24.holderChange, [[50, 18], [10, 14], [2, 10], [0, 5]]) + steps(j.holderCount, [[2e3, 16], [1e3, 13], [500, 9], [250, 5]]) + (j.top10Pct === null ? 0 : j.top10Pct <= 20 ? 14 : j.top10Pct <= 25 ? 10 : j.top10Pct <= 30 ? 5 : 0) + steps(liq / mcap, [[0.12, 9], [0.07, 6], [0.04, 3]]) + ((j.h24.priceChange ?? 0) > 0 ? 7 : 0) + (ageDays <= 3 ? 8 : ageDays <= 7 ? 6 : ageDays <= 14 ? 3 : 0);
-  const headline = `${fmtAge2(ageDays)} \xB7 ${usd(mcap)} cap \xB7 ${usd(liq)} liq` + (j.holderCount !== null ? ` \xB7 ${j.holderCount.toLocaleString("en-US")} holders` : "") + (people !== null ? ` \xB7 ${people} real buyers 24h` : "") + (j.h24.priceChange !== null ? ` \xB7 ${j.h24.priceChange >= 0 ? "+" : ""}${j.h24.priceChange.toFixed(0)}% 24h` : "");
+  const headline = `${fmtAge2(ageDays)} \xB7 ${usd(mcap)} cap \xB7 ${usd(liq)} liq` + (j.holderCount !== null ? ` \xB7 ${j.holderCount.toLocaleString("en-US")} holders` : "") + (people !== null ? ` \xB7 ${people} real buyers 24h` : "") + (j.h24.priceChange !== null ? ` \xB7 ${priceMove(j.h24.priceChange, ageDays * 24)}` : "");
   return { pass: true, dead: false, reason: null, rank: Math.min(100, Math.round(rank)), headline };
 }
 var NO_ACTIVITY = {
@@ -4219,8 +4228,8 @@ function factsOf(a) {
   const n = (v) => v.toLocaleString("en-US");
   const h = a.holders?.holderCount ?? null;
   const p = a.activity?.organicBuyers24h ?? null;
-  const c = a.market?.priceChange24h ?? null;
-  return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, c !== null && `${c >= 0 ? "+" : ""}${n(Math.round(c))}% 24h`].filter(Boolean).join(" \xB7 ");
+  const age = a.identity.ageMinutes;
+  return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, priceMove(a.market?.priceChange24h ?? null, age === null ? null : age / 60)].filter(Boolean).join(" \xB7 ");
 }
 function deepRowOf(mint, out, rank, ageDays) {
   const e = out.early;

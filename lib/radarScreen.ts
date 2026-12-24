@@ -14,7 +14,7 @@
  */
 
 import { LONG_HOLD } from '../config.ts';
-import { assessFlow } from './activity.ts';
+import { assessFlow, priceMove } from './activity.ts';
 import { realBuyers, type JupToken } from './jupiterTokens.ts';
 import { assessLiveState } from './liveState.ts';
 import type { TokenActivity } from './types.ts';
@@ -85,7 +85,7 @@ export function quickScreen(j: JupToken, ageDays: number | null, t = LONG_HOLD):
     `${fmtAge(ageDays)} · ${usd(mcap)} cap · ${usd(liq)} liq` +
     (j.holderCount !== null ? ` · ${j.holderCount.toLocaleString('en-US')} holders` : '') +
     (people !== null ? ` · ${people} real buyers 24h` : '') +
-    (j.h24.priceChange !== null ? ` · ${j.h24.priceChange >= 0 ? '+' : ''}${j.h24.priceChange.toFixed(0)}% 24h` : '');
+    (j.h24.priceChange !== null ? ` · ${priceMove(j.h24.priceChange, ageDays * 24)}` : '');
   return { pass: true, dead: false, reason: null, rank: Math.min(100, Math.round(rank)), headline };
 }
 

@@ -1044,7 +1044,7 @@ function updateLiveList(): void {
     const pass = rows.filter((r) => !r.insufficientData && passesSafeFilter(r));
     const ok = new Set(pass);
     runnersUp = rows
-      .filter((r) => !ok.has(r) && !r.insufficientData && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN)
+      .filter((r) => !ok.has(r) && !r.insufficientData && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && r.rugVerdict !== 'HIGH' && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN)
       .sort((a, b) => (rowScore(b).value ?? 0) - (rowScore(a).value ?? 0))
       .slice(0, Math.max(0, RUNNERS_UP_MAX - pass.length));
     rows = pass;

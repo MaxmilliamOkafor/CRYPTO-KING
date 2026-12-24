@@ -18,7 +18,7 @@ import { assessLongHold, pricePath, type LongHoldInputs } from '../lib/longHold.
 import { parseCandles, type Candle } from '../lib/geckoClient.ts';
 import { lpStatusFromLockedPct, resolveLpStatus } from '../lib/lpStatus.ts';
 import { assessEarlyGem, computeGemPortfolio, heldThroughDip, stageForAge, type EarlyInputs } from '../lib/earlyGem.ts';
-import { assessFlow, holderPace } from '../lib/activity.ts';
+import { assessFlow, holderPace, priceMove } from '../lib/activity.ts';
 import { isWalletAddress } from '../lib/ed25519.ts';
 import { ownTelegram, ownWebsite, ownX } from '../lib/socials.ts';
 import { curveProgressFromPrice, parseJupToken, realBuyers, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
@@ -1045,6 +1045,14 @@ test('GEM: a clean audit without real demand is not a gem', () => {
   assert.match(gem((t) => { t.activity = busy({ organicBuyers24h: 4 }); }).blockers.join(), /Only 4 real buyers/);
   assert.match(gem((t) => { t.activity = null; }).blockers.join(), /not known yet/);
   assert.match(gem((t) => { t.holders!.holderCount = 90; }).blockers.join(), /Only 90 holders/);
+});
+
+test('WORDING: a day-one coin is measured since launch, not "in 24h"', () => {
+  assert.equal(priceMove(4624, 23), '47× since launch');
+  assert.equal(priceMove(4624, 40), '47× in 24h');
+  assert.equal(priceMove(12.4, 40), '+12% in 24h');
+  assert.equal(priceMove(-31, 5), '-31% since launch');
+  assert.equal(priceMove(null, 5), null);
 });
 
 test('EARLY: with a handful of holders, "top 10 hold 2%" earns nothing', () => {

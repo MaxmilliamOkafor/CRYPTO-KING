@@ -607,7 +607,10 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (pace === null) mo.unknown.push("holder growth");
   else {
     mo.score += pace >= t.strongHoldersPerHour * 4 ? 8 : pace >= t.strongHoldersPerHour ? 6 : pace >= t.okHoldersPerHour ? 3 : pace > 0 ? 1 : 0;
-    if (pace >= t.strongHoldersPerHour) mo.good.push(`Gaining about ${Math.round(pace).toLocaleString("en-US")} holders an hour.`);
+    if (pace >= t.strongHoldersPerHour)
+      mo.good.push(
+        ageHours !== null && ageHours < 0.5 && holders !== null ? `${holders.toLocaleString("en-US")} holders in its first ${Math.max(1, Math.round(ageHours * 60))} min.` : `Gaining about ${Math.round(pace).toLocaleString("en-US")} holders an hour.`
+      );
     else if (pace < 0) mo.bad.push("Losing holders this hour.");
   }
   const buys = a.market?.buys1h ?? null;
@@ -2021,7 +2024,7 @@ function updateLiveList() {
   if (liveSafeOnly) {
     const pass = rows.filter((r) => !r.insufficientData && passesSafeFilter(r));
     const ok = new Set(pass);
-    runnersUp = rows.filter((r) => !ok.has(r) && !r.insufficientData && r.liveState !== "DEAD" && r.liveState !== "DUMPING" && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN).sort((a, b) => (rowScore(b).value ?? 0) - (rowScore(a).value ?? 0)).slice(0, Math.max(0, RUNNERS_UP_MAX - pass.length));
+    runnersUp = rows.filter((r) => !ok.has(r) && !r.insufficientData && r.liveState !== "DEAD" && r.liveState !== "DUMPING" && r.rugVerdict !== "HIGH" && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN).sort((a, b) => (rowScore(b).value ?? 0) - (rowScore(a).value ?? 0)).slice(0, Math.max(0, RUNNERS_UP_MAX - pass.length));
     rows = pass;
   }
   if (rows.length === 0 && runnersUp.length === 0) {

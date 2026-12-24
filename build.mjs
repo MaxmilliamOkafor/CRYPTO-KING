@@ -32,7 +32,7 @@ async function runTests() {
     outfile: `.test-build/${name}.mjs`,
     logLevel: 'error',
   });
-  const run = spawnSync('node', [`.test-build/${name}.mjs`], { stdio: 'inherit', env: { ...process.env, NODE_USE_ENV_PROXY: '1' } });
+  const run = spawnSync('node', [`.test-build/${name}.mjs`], { stdio: 'inherit', env: live ? { ...process.env, NODE_USE_ENV_PROXY: '1' } : process.env });
   process.exit(run.status ?? 1);
 }
 

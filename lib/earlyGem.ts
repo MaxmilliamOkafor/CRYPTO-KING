@@ -163,7 +163,13 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   if (pace === null) mo.unknown.push('holder growth');
   else {
     mo.score += pace >= t.strongHoldersPerHour * 4 ? 8 : pace >= t.strongHoldersPerHour ? 6 : pace >= t.okHoldersPerHour ? 3 : pace > 0 ? 1 : 0;
-    if (pace >= t.strongHoldersPerHour) mo.good.push(`Gaining about ${Math.round(pace).toLocaleString('en-US')} holders an hour.`);
+    // In the first minutes, say what was counted rather than an hourly guess.
+    if (pace >= t.strongHoldersPerHour)
+      mo.good.push(
+        ageHours !== null && ageHours < 0.5 && holders !== null
+          ? `${holders.toLocaleString('en-US')} holders in its first ${Math.max(1, Math.round(ageHours * 60))} min.`
+          : `Gaining about ${Math.round(pace).toLocaleString('en-US')} holders an hour.`,
+      );
     else if (pace < 0) mo.bad.push('Losing holders this hour.');
   }
   const buys = a.market?.buys1h ?? null;

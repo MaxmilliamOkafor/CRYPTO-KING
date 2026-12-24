@@ -34,6 +34,7 @@ import { assessEarlyGem, computeGemPortfolio, stageForAge } from '../lib/earlyGe
 import { summarizeHealth } from '../lib/health.ts';
 import { buildPicks } from '../lib/picks.ts';
 import { getSourceHealth } from '../lib/http.ts';
+import { priceMove } from '../lib/activity.ts';
 import { quickScreen } from '../lib/radarScreen.ts';
 import { assessLongHold } from '../lib/longHold.ts';
 import {
@@ -1105,13 +1106,13 @@ function quickRowOf(mint: string, m: JupToken, rank: number, headline: string, a
   };
 }
 
-/** "1,400 holders · 62 real buyers 24h · +12% 24h" */
+/** "1,400 holders · 62 real buyers 24h · +12% in 24h" */
 function factsOf(a: TokenAnalysis): string {
   const n = (v: number) => v.toLocaleString('en-US');
   const h = a.holders?.holderCount ?? null;
   const p = a.activity?.organicBuyers24h ?? null;
-  const c = a.market?.priceChange24h ?? null;
-  return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, c !== null && `${c >= 0 ? '+' : ''}${n(Math.round(c))}% 24h`].filter(Boolean).join(' · ');
+  const age = a.identity.ageMinutes;
+  return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, priceMove(a.market?.priceChange24h ?? null, age === null ? null : age / 60)].filter(Boolean).join(' · ');
 }
 
 function deepRowOf(mint: string, out: NonNullable<LhOut>, rank: number, ageDays: number): RadarRow {

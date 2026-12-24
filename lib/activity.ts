@@ -10,6 +10,18 @@
 import { ACTIVITY } from '../config.ts';
 import type { TokenActivity } from './types.ts';
 
+/**
+ * "+12% 24h", or "47× since launch". A coin under a day old has no 24-hour
+ * change: the figure sources call that is measured from its first trade, and
+ * "+4,624% 24h" reads like a coin that is pumping right now.
+ */
+export function priceMove(change24h: number | null, ageHours: number | null): string | null {
+  if (change24h === null) return null;
+  const x = 1 + change24h / 100;
+  const size = x >= 3 ? `${x >= 10 ? Math.round(x).toLocaleString('en-US') : x.toFixed(1)}×` : `${change24h >= 0 ? '+' : ''}${Math.round(change24h)}%`;
+  return `${size} ${ageHours !== null && ageHours < 24 ? 'since launch' : 'in 24h'}`;
+}
+
 export type FlowVerdict = 'fake' | 'thin' | 'real' | 'unknown';
 
 export interface Flow {

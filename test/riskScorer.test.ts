@@ -27,7 +27,7 @@ import { mergeSources } from '../lib/merge.ts';
 import { due, plant, prune, whyDrop, type Nursery } from '../lib/nursery.ts';
 import LIVE from './live-samples.json';
 import { quickScreen } from '../lib/radarScreen.ts';
-import { parseRugcheckReport } from '../lib/rugcheckClient.ts';
+import { EMPTY_AUDIT, parseRugcheckReport } from '../lib/rugcheckClient.ts';
 import { parseMintAccount } from '../lib/solanaClient.ts';
 import { summarizeHealth } from '../lib/health.ts';
 import { buildPicks } from '../lib/picks.ts';
@@ -1053,6 +1053,36 @@ test('WORDING: a day-one coin is measured since launch, not "in 24h"', () => {
   assert.equal(priceMove(12.4, 40), '+12% in 24h');
   assert.equal(priceMove(-31, 5), '-31% since launch');
   assert.equal(priceMove(null, 5), null);
+});
+
+test('EARLY: a dev-opened pool cannot pass until its liquidity is proven locked', () => {
+  const own = (lp: 'unknown' | 'locked' | 'burned', ageMinutes = 10) => {
+    const t = freshLaunch();
+    t.launch = null;
+    t.ownPool = true;
+    t.identity.ageMinutes = ageMinutes;
+    t.market!.lpStatus = lp;
+    return eg(t, earlyIn());
+  };
+  assert.equal(own('unknown').verdict, 'REJECT');
+  assert.match(own('unknown').disqualifiers.join(), /can pull the money/);
+  assert.notEqual(own('locked').verdict, 'REJECT', own('locked').disqualifiers.join());
+  assert.notEqual(own('burned').verdict, 'REJECT');
+  assert.equal(own('unknown', 30 * 60).disqualifiers.some((d) => /can pull the money/.test(d)), false);
+});
+
+test('MERGE: no launchpad = own pool; a drained pool reads as dead, not as missing data', () => {
+  const at = Date.now();
+  const raw = { ...LIVE.onCurve, createdAt: new Date(at - 10 * 60_000).toISOString() } as Record<string, unknown>;
+  const merged = (x: Record<string, unknown>) =>
+    mergeSources({ address: String(x.id), gmgn: emptyGmgnData(), solana: { mint: null, holders: null, decimals: null, status: 'disabled' }, jup: parseJupToken(x, 60, at), audit: { ...EMPTY_AUDIT }, dex: null, sellQuote: null, now: at });
+  assert.equal(merged(raw).ownPool, false);
+  const { launchpad: _l, graduatedPool: _g, graduatedAt: _a, ...own } = raw;
+  assert.equal(merged(own).ownPool, true);
+  // Recorded live: liquidity $6,014 → $0.00004 while holders went 633 → 1,123.
+  const { mcap: _m, fdv: _f, usdPrice: _p, ...rest } = own;
+  const drained = merged({ ...rest, liquidity: 0.0000387, stats1h: { priceChange: -100 }, stats6h: { priceChange: -100 }, stats24h: { priceChange: -100 } });
+  assert.equal(assessLiveState(drained.market).state, 'DEAD');
 });
 
 test('EARLY: with a handful of holders, "top 10 hold 2%" earns nothing', () => {

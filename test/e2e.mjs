@@ -86,6 +86,13 @@ await sw.evaluate((WALLETS) => {
     if (id === SOL) return { id, symbol: 'SOL', usdPrice: 220 };
     if (id === M) return jup(M, 'SURV', { days: 18, mcap: 4_400_000, liq: 600_000, vol: 4_000_000, people: 120, holders: 18_200, score: 72, top10: 9.9 });
     if (id === W) return jup(W, 'WASH', { days: 10, mcap: 900_000, liq: 50_000, vol: 1_500_000, people: 1, holders: 900 });
+    if (id === Y && sc.drained) {
+      // The shape Jupiter really sends once a pool is pulled: no price, dust left.
+      const { mcap: _m, fdv: _f, usdPrice: _p, ...rest } = jup(Y, 'YNG', { days: 0.1, mcap: 700_000, liq: 80_000, vol: 60_000, people: 60, holders: 900 });
+      const gone = { ...rest, liquidity: 0.0000387 };
+      for (const k of ['stats5m', 'stats1h', 'stats6h', 'stats24h']) gone[k] = { ...rest[k], priceChange: -100, liquidityChange: -100 };
+      return gone;
+    }
     if (id === Y) return jup(Y, 'YNG', { days: 0.1, mcap: 700_000, liq: 80_000, vol: 60_000, people: 60, holders: 900 });
     if (id === BIG) return jup(BIG, 'STONK', { days: 54, mcap: 166_900_000, liq: 9_000_000, vol: 3_000_000, people: 900, holders: 50_000 });
     if (id === G2) return jup(G2, 'GEM2', { days: 2, mcap: 600_000, liq: 90_000, vol: 700_000, people: 70, holders: 1_400 });
@@ -303,6 +310,18 @@ const [, clicked] = await pop.evaluate((m) => Promise.all([
   chrome.runtime.sendMessage({ type: 'ANALYZE_TOKEN', address: m }),
 ]), YNG);
 
+// A coin the user holds gets its liquidity pulled → the alert must fire.
+await pop.evaluate((m) => chrome.runtime.sendMessage({ type: 'WATCH_TOKEN', address: m, symbol: 'YNG' }), YNG);
+await sw.evaluate(() => { globalThis.__sc.drained = true; chrome.alarms.create('ck-watch', { when: Date.now() + 50 }); });
+let held;
+for (let i = 0; i < 30; i++) {
+  await pop.waitForTimeout(1000);
+  held = (await pop.evaluate(() => chrome.storage.local.get(null)).then((d) => JSON.stringify(Object.entries(d).find(([k]) => /watch/i.test(k))?.[1] ?? '')));
+  if (/"dead"/.test(held)) break;
+}
+console.log('=== HELD COIN DRAINED ===', (held.match(/"alerted":\[[^\]]*\]/) ?? ['no alert'])[0]);
+await sw.evaluate(() => { globalThis.__sc.drained = false; });
+
 // Optional screenshots of the real panel: CK_SHOTS=<dir> npm run test:e2e
 if (process.env.CK_SHOTS) {
   const dir = process.env.CK_SHOTS;
@@ -358,6 +377,7 @@ check(/LONG-HOLD CANDIDATE/.test(txt) && /Staying Power ·/.test(txt), 'card sho
 check(an.analysis.market.lpStatus === 'burned', 'graduated pump.fun coin → LP burned');
 check(Math.abs(an.analysis.holders.largestNonLpWalletPct - 1.8) < 0.01, 'the pool vault (30%) is NOT counted as a whale');
 check(an.analysis.market.sellSimulation?.ok === true, 'Jupiter sell quote fills the sell check');
+check(/"dead"/.test(held), 'a held coin whose liquidity is pulled fires the rug alert');
 check(clicked.ok && clicked.analysis.holders?.largestNonLpWalletPct != null, 'clicking a coin mid-scan still gives the full check');
 for (const site of ['gmgn.ai', 'pump.fun', 'dextools.io']) {
   check(chips[site].every((c) => /👑 (9\d|100)%|🌱 [5-9]\d%/.test(c)), `${site}: unchecked coins show their launch score, not a capped grade`);

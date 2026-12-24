@@ -58,6 +58,11 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   if (bundled !== null && bundled > t.maxInsiderPct) hard(`Insider-linked wallets hold ${bundled.toFixed(0)}% — a bundled launch.`);
   const lp = a.market?.lpStatus ?? 'unknown';
   if (!onCurve && (lp === 'unlocked' || lp === 'deployer_held')) hard('Liquidity can be pulled (LP not burned/locked).');
+  // Not hard: "unproven" can still turn out locked in the full check, and a
+  // light re-measurement of a held coin must not read as a broken thesis.
+  if (a.ownPool === true && lp === 'unknown' && (a.identity.ageMinutes ?? 0) < t.ownPoolRiskHours * 60) {
+    dq.push('Not from a launchpad: the dev opened this pool and can pull the money out. Click for the full check to see if it is locked.');
+  }
   if (L?.bannedOnPlatform === true) hard('Banned on its own launchpad.');
   // Not proof of a rug, but never a top pick: these coins gain traction about
   // half as often as the rest.

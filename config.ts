@@ -229,6 +229,10 @@ export const EARLY_GEM = {
   checksPerTick: 6,
   /** Disqualifiers at launch. */
   /** Below this many holders, how the supply is spread says nothing yet. */
+  /** A coin whose creator opened the pool themselves can't pass this young
+   *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
+   *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */
+  ownPoolRiskHours: 24,
   minHoldersForSpread: 25,
   maxInsiderPct: 20, // supply held by wallets RugCheck's funding graph flags as insiders
   maxDevPct: 5,

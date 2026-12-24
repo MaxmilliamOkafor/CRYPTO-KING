@@ -105,6 +105,10 @@ var EARLY_GEM = {
   checksPerTick: 6,
   /** Disqualifiers at launch. */
   /** Below this many holders, how the supply is spread says nothing yet. */
+  /** A coin whose creator opened the pool themselves can't pass this young
+   *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
+   *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */
+  ownPoolRiskHours: 24,
   minHoldersForSpread: 25,
   maxInsiderPct: 20,
   // supply held by wallets RugCheck's funding graph flags as insiders
@@ -516,6 +520,9 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (bundled !== null && bundled > t.maxInsiderPct) hard(`Insider-linked wallets hold ${bundled.toFixed(0)}% \u2014 a bundled launch.`);
   const lp = a.market?.lpStatus ?? "unknown";
   if (!onCurve && (lp === "unlocked" || lp === "deployer_held")) hard("Liquidity can be pulled (LP not burned/locked).");
+  if (a.ownPool === true && lp === "unknown" && (a.identity.ageMinutes ?? 0) < t.ownPoolRiskHours * 60) {
+    dq.push("Not from a launchpad: the dev opened this pool and can pull the money out. Click for the full check to see if it is locked.");
+  }
   if (L?.bannedOnPlatform === true) hard("Banned on its own launchpad.");
   const farmer = risk.reasons.some((r) => /^Serial launcher/.test(r.text));
   const dev = a.holders?.devHoldsPct ?? null;

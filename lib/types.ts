@@ -213,6 +213,9 @@ export interface TokenAnalysis {
   deployer: DeployerInfo | null;
   socials: SocialInfo | null;
   smartMoney: SmartMoneyInfo | null;
+  /** true = not from any launchpad: whoever made the coin opened the pool
+   *  themselves, so its liquidity is theirs to pull unless proven locked. */
+  ownPool?: boolean;
   launch: LaunchInfo | null;
   /** Matched narrative tags (informational only — never scored; see config.TRENDING_NARRATIVES). */
   narratives: string[];

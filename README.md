@@ -35,7 +35,7 @@ Coins listed on the page itself also get a small score chip next to their name.
 5. **Staying Power 🏔** for coins 3+ days old: survival, community, distribution, liquidity, real demand, price resilience.
 6. **Follow and warn.** Alerts for graduation, 2×/5×/10×, dev or whale build-up, dumping, and holders leaving.
 
-**Always rejected:** live mint or freeze authority, wallet-seizing or sell-blocking token tricks, liquidity that can be pulled, dev holding over 5%, one wallet over 8%, top 10 wallets over 38%, volume that is only bots, pump.fun Mayhem mode, coins already dead or dumping.
+**Always rejected:** live mint or freeze authority, wallet-seizing or sell-blocking token tricks, liquidity that can be pulled, a dev-opened pool under a day old with no proof its liquidity is locked, dev holding over 5%, one wallet over 8%, top 10 wallets over 38%, volume that is only bots, pump.fun Mayhem mode, coins already dead or dumping.
 
 ## Is it accurate?
 
@@ -43,7 +43,20 @@ Coins listed on the page itself also get a small score chip next to their name.
 - The launch score was tested on real launches recorded on 24 December 2026: see **Backtest** below.
 - The dashboard keeps its own **report card**: what every pick did after 1, 7 and 30 days, losers included. **If that number stays below 1×, the picks aren't working. Believe it over any score.**
 
-<!-- BACKTEST -->
+### Backtest
+
+2,081 real launches, recorded for 45 minutes on 24 December 2026. Each was scored on what it looked like 3 minutes after launch, then checked later. "Alive" = $5k+ market cap, 40+ holders and still trading.
+
+| Launch score at 3 min | Alive at 10 min | Alive at 30 min |
+|---|---|---|
+| **35% or more** | **14 of 28** | **2 of 9** |
+| Under 35% | 2 of 448 | 0 of 182 |
+| Rejected | 34 of 1,605 | 6 of 640 |
+| All launches | 50 of 2,081 (2.4%) | 8 of 831 (1.0%) |
+
+- **What works:** a high score picks out the few launches that live. By minute 10 the scanner had dropped 780 of 831 launches, and none of those was alive at 30 minutes.
+- **What doesn't:** 45%+ did no better than 35–44%, so don't read much into small score differences on new launches. Rejected coins sometimes run too: they are rejected for being dangerous, not for being unable to go up.
+- **Not proven:** that picks make money. The window is short, the 30-minute group is tiny, and the own-pool rule below was found in this same data.
 
 ## Limits, honestly
 

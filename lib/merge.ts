@@ -14,7 +14,7 @@
  *    them would invent holder growth or an exodus that never happened.
  */
 
-import { LAUNCH_SERVICE_MIN } from '../config.ts';
+import { LAUNCH_SERVICE_MIN, LIVE_STATE } from '../config.ts';
 import type { DexTokenMarket } from './dexscreenerClient.ts';
 import type { GmgnData } from './gmgnClient.ts';
 import type { SellQuote } from './jupiterClient.ts';
@@ -104,7 +104,8 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
     // On light scans there is no DexScreener lookup; a graduated pump.fun coin
     // with real liquidity trades in its PumpSwap migration pool.
     deepestDexId: dex?.dexId ?? (pumpGraduated === true && (jup?.liquidityUsd ?? 0) >= 3_000 ? 'pumpswap' : null),
-    audit: audit.lpStatus,
+    // Of a drained pool only dust is left, and RugCheck calls that dust "locked".
+    audit: audit.lpStatus === 'locked' && !onCurve && jup !== null && (jup.liquidityUsd ?? 0) < LIVE_STATE.deadLiquidityUsd ? null : audit.lpStatus,
   });
 
   /* ── Can it be sold? GMGN simulates the sell; Jupiter only ever ADDS
@@ -121,8 +122,10 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
             : null;
 
   /* ── Market ───────────────────────────────────────────────────────── */
+  // A drained pool has liquidity ≈ 0 and NO price. That is the most important
+  // market fact there is, not "no data".
   const hasMarket =
-    jup?.marketCapUsd != null || dex !== null || gmgn.marketCapEur !== null || gmgn.liquidityEur !== null || lpStatus !== 'unknown';
+    jup?.marketCapUsd != null || (!onCurve && jup?.liquidityUsd != null) || dex !== null || gmgn.marketCapEur !== null || gmgn.liquidityEur !== null || lpStatus !== 'unknown';
   const market: MarketInfo | null = hasMarket
     ? {
         priceEur: jup?.priceUsd ?? dex?.priceUsd ?? gmgn.priceEur ?? null,
@@ -205,6 +208,7 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
     activity,
     suspicious: jup?.suspicious ?? false,
     audit: audit.status === 'ok' ? { rugged: audit.rugged, flags: audit.externalFlags.slice(0, 8) } : null,
+    ownPool: jup !== null && !jup.launchpad && !onCurve,
     launch:
       jup?.launchpad || onCurve
         ? {

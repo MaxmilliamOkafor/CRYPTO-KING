@@ -14,10 +14,12 @@
  *    them would invent holder growth or an exodus that never happened.
  */
 
+import { LAUNCH_SERVICE_MIN } from '../config.ts';
 import type { DexTokenMarket } from './dexscreenerClient.ts';
 import type { GmgnData } from './gmgnClient.ts';
 import type { SellQuote } from './jupiterClient.ts';
-import type { JupToken } from './jupiterTokens.ts';
+import { realBuyers, type JupToken } from './jupiterTokens.ts';
+import { ownTelegram, ownWebsite, ownX } from './socials.ts';
 import { onLaunchCurve, resolveLpStatus } from './lpStatus.ts';
 import { matchNarratives } from './narratives.ts';
 import type { AuditData } from './rugcheckClient.ts';
@@ -145,8 +147,8 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
     ? {
         holderChange1h: jup.h1.holderChange,
         holderChange24h: jup.h24.holderChange,
-        organicBuyers1h: jup.h1.organicBuyers ?? (jup.h1.traders !== null ? 0 : null),
-        organicBuyers24h: jup.h24.organicBuyers ?? (jup.h24.traders !== null ? 0 : null),
+        organicBuyers1h: realBuyers(jup, jup.h1),
+        organicBuyers24h: realBuyers(jup, jup.h24),
         traders1h: jup.h1.traders,
         traders24h: jup.h24.traders,
         netBuyers1h: jup.h1.netBuyers,
@@ -158,6 +160,9 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
   /* ── Developer's record ───────────────────────────────────────────── */
   const deployer: DeployerInfo | null = (() => {
     if (!jup || jup.devLaunches === null) return null;
+    if (jup.devLaunches >= LAUNCH_SERVICE_MIN) {
+      return { priorRugs: null, fundingSource: 'unknown', priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null, viaService: true };
+    }
     const prior = Math.max(0, jup.devLaunches - 1);
     const grads = Math.min(prior, Math.max(0, (jup.devGraduated ?? 0) - (jup.graduated === true ? 1 : 0)));
     return {
@@ -170,17 +175,19 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
   })();
 
   /* ── Identity ─────────────────────────────────────────────────────── */
+  const symbol = jup?.symbol ?? gmgn.symbol ?? dex?.symbol ?? null;
+  const name = jup?.name ?? gmgn.name ?? dex?.name ?? null;
+  const from = [gmgn.socials, jup, dex];
+  const firstOf = <T>(f: (s: (typeof from)[number]) => T | null): T | null => from.map(f).find((v) => v !== null) ?? null;
   const socials: SocialInfo | null =
     jup || gmgn.socials || dex
       ? {
-          website: gmgn.socials?.website ?? jup?.website ?? dex?.website ?? null,
-          twitter: gmgn.socials?.twitter ?? jup?.twitter ?? dex?.twitter ?? null,
-          telegram: gmgn.socials?.telegram ?? jup?.telegram ?? dex?.telegram ?? null,
+          website: firstOf((s) => ownWebsite(s?.website)),
+          twitter: firstOf((s) => ownX(s?.twitter, symbol, name)),
+          telegram: firstOf((s) => ownTelegram(s?.telegram)),
           verified: gmgn.socials?.verified ?? null,
         }
       : null;
-  const symbol = jup?.symbol ?? gmgn.symbol ?? dex?.symbol ?? null;
-  const name = jup?.name ?? gmgn.name ?? dex?.name ?? null;
   // Oldest credible date wins: a new pool doesn't make an old coin young.
   const born = [jup?.createdMs, dex?.pairCreatedMs].filter((v): v is number => v != null && v > 0 && v <= now + 60_000);
   const ageMinutes = born.length ? Math.max(0, (now - Math.min(...born)) / 60_000) : gmgn.ageMinutes;

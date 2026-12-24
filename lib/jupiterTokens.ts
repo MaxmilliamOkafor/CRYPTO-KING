@@ -188,6 +188,19 @@ export function parseJupToken(x: unknown, solUsd: number | null, now = Date.now(
   };
 }
 
+/**
+ * Real (non-bot) buyers in a window. Jupiter leaves the field out both when
+ * the answer is zero AND when it hasn't judged the coin yet — which is every
+ * coin under an hour old. Only a coin that has been judged, or has traded for
+ * a day without a single one, may read as 0.
+ */
+export function realBuyers(j: JupToken, w: JupStats): number | null {
+  if (w.organicBuyers !== null) return w.organicBuyers;
+  if (w.traders === null) return null;
+  const judged = (j.organicScore ?? 0) > 0 || (j.createdMs !== null && j.at - j.createdMs >= 24 * 3_600_000);
+  return judged ? 0 : null;
+}
+
 /* ── Network: keyless, batched, with host failover ─────────────────────── */
 
 const cache = new Map<string, { j: JupToken | null; at: number }>();

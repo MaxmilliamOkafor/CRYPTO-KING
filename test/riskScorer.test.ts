@@ -20,7 +20,8 @@ import { lpStatusFromLockedPct, resolveLpStatus } from '../lib/lpStatus.ts';
 import { assessEarlyGem, computeGemPortfolio, heldThroughDip, stageForAge, type EarlyInputs } from '../lib/earlyGem.ts';
 import { assessFlow, holderPace } from '../lib/activity.ts';
 import { isWalletAddress } from '../lib/ed25519.ts';
-import { curveProgressFromPrice, parseJupToken, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
+import { ownTelegram, ownWebsite, ownX } from '../lib/socials.ts';
+import { curveProgressFromPrice, parseJupToken, realBuyers, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
 import { emptyGmgnData } from '../lib/gmgnClient.ts';
 import { mergeSources } from '../lib/merge.ts';
 import { due, plant, prune, whyDrop, type Nursery } from '../lib/nursery.ts';
@@ -1008,9 +1009,50 @@ test('EARLY: snipers, a dev bag or an already-dumped chart REJECT the launch', (
   bots.market = { ...bots.market!, liquidityEur: 10_000, volume24hEur: 400_000 };
   bots.activity = busy({ organicBuyers24h: 0, organicBuyers1h: 0 });
   assert.equal(eg(bots, earlyIn()).verdict, 'REJECT');
+});
+
+test('DEV RECORD: a coin farmer is never a top pick; a shared launch service is unknown, not guilty', () => {
   const farm = freshLaunch();
   farm.deployer = { ...farm.deployer!, priorLaunches: 412, priorDeadLaunches: 411, graduatedLaunches: 1 };
-  assert.equal(eg(farm, earlyIn()).verdict, 'REJECT', 'a dev with 412 coins is a launch farm');
+  assert.equal(eg(farm, earlyIn()).verdict, 'PROMISING', 'good otherwise, but capped below STRONG');
+  const survivor = survivorCoin();
+  survivor.deployer = farm.deployer;
+  assert.equal(lh(survivor, goodInputs()).tier, 'WATCH');
+  assert.equal(gemBackgroundCheck(survivor, scoreToken(survivor), scoreQuality(survivor)).gem, false);
+
+  const merged = (devMints: number) =>
+    mergeSources({
+      address: LIVE.established.id, gmgn: emptyGmgnData(), solana: { mint: null, holders: null, decimals: null, status: 'disabled' },
+      jup: parseJupToken({ ...LIVE.established, audit: { ...LIVE.established.audit, devMints, devMigrations: 5 } }, 60),
+      audit: parseRugcheckReport(LIVE.rugTWO), dex: null, sellQuote: null,
+    }).deployer!;
+  assert.equal(merged(40).priorLaunches, 39);
+  assert.equal(merged(197_523).viaService, true);
+  assert.equal(merged(197_523).priorLaunches, null);
+  const svc = freshLaunch();
+  svc.deployer = merged(197_523);
+  assert.notEqual(eg(svc, earlyIn()).verdict, 'REJECT');
+  assert.ok(gemBackgroundCheck(svc, scoreToken(svc), scoreQuality(svc)).blockers.some((b) => /launch service/.test(b)));
+});
+
+test('GEM: a clean audit without real demand is not a gem', () => {
+  const gem = (f: (t: TokenAnalysis) => void) => {
+    const t = structuredClone(FIXTURE_NEUTRAL);
+    f(t);
+    return gemBackgroundCheck(t, scoreToken(t), scoreQuality(t));
+  };
+  assert.equal(gem(() => {}).gem, true);
+  assert.match(gem((t) => { t.activity = busy({ organicBuyers24h: 4 }); }).blockers.join(), /Only 4 real buyers/);
+  assert.match(gem((t) => { t.activity = null; }).blockers.join(), /not known yet/);
+  assert.match(gem((t) => { t.holders!.holderCount = 90; }).blockers.join(), /Only 90 holders/);
+});
+
+test('EARLY: with a handful of holders, "top 10 hold 2%" earns nothing', () => {
+  const t = freshLaunch();
+  t.holders = { ...t.holders!, holderCount: 3, top10Pct: 2.1, devHoldsPct: 0 };
+  const r = eg(t, earlyIn());
+  assert.ok(!r.strengths.some((x) => /Top 10|almost nothing/.test(x)));
+  assert.ok(r.unverified.includes('top-10 concentration'));
 });
 
 test('EARLY: a temporary dump is not a hard break (a holder keeps watching, a buyer waits)', () => {
@@ -1223,6 +1265,36 @@ test('real people vs bots: the ratio alone convicts only when it is extreme', ()
   assert.equal(assessFlow(300_000, 10_000, null).verdict, 'unknown');
   assert.equal(assessFlow(2_000_000, 10_000, null).verdict, 'fake');
   assert.equal(assessFlow(20_000, 10_000, busy({ organicBuyers24h: 6 })).verdict, 'thin');
+});
+
+test('SOCIALS: only links the project controls count — not a tweet or a news story', () => {
+  assert.equal(ownX('https://x.com/elonmusk/status/123', 'DOGE', 'Doge'), null);
+  assert.equal(ownX('https://x.com/randomguy/status/123', 'WIF', 'dogwifhat'), null);
+  assert.equal(ownX('https://x.com/etchzfun/status/2136159578085626317', 'Etchz', 'EtchZ'), 'https://x.com/etchzfun');
+  assert.equal(ownX('https://twitter.com/imadvay?s=21', 'TWO', null), 'https://x.com/imadvay');
+  assert.equal(ownX('https://x.com/i/communities/1234567', 'A', null), 'https://x.com/i/communities/1234567');
+  assert.equal(ownX('https://x.com/search?q=cat', 'CAT', null), null);
+  assert.equal(ownWebsite('https://www.gov.uk/government/news/x'), null);
+  assert.equal(ownWebsite('https://www.technologyreview.com/2026/12/24/1/story'), null);
+  assert.equal(ownWebsite('https://youtube.com/watch?v=1'), null);
+  assert.equal(ownWebsite('https://twostrangers.pages.dev'), 'https://twostrangers.pages.dev/');
+  assert.equal(ownWebsite('javascript:alert(1)'), null);
+  assert.equal(ownTelegram('https://t.me/TwoStrangers_Updates'), 'https://t.me/TwoStrangers_Updates');
+  assert.equal(ownTelegram('https://example.com/t.me'), null);
+});
+
+test('REAL BUYERS: a coin Jupiter has not judged yet is unknown, never "0 — only bots"', () => {
+  const young = parseJupToken({ ...LIVE.onCurve, organicScore: 0, createdAt: new Date(Date.now() - 600_000).toISOString() }, 60)!;
+  const w = { ...young.h1, organicBuyers: null, traders: 150 };
+  assert.equal(realBuyers(young, w), null);
+  assert.equal(realBuyers({ ...young, createdMs: young.at - 30 * 3_600_000 }, w), 0);
+  assert.equal(realBuyers({ ...young, organicScore: 40 }, w), 0);
+  const t = freshLaunch();
+  t.activity = busy({ organicBuyers1h: null, organicBuyers24h: null, netBuyers1h: 60 });
+  t.market = { ...t.market!, liquidityEur: 10_000, volume24hEur: 400_000 }; // 40× — normal for a hot launch
+  const r = eg(t, earlyIn());
+  assert.notEqual(r.verdict, 'REJECT', r.disqualifiers.join(' | '));
+  assert.ok(!r.concerns.some((c) => /bots/.test(c)));
 });
 
 test('NURSERY: launches are re-measured, the dead leave, survivors stay', () => {

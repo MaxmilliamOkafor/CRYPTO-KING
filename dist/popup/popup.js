@@ -57,7 +57,7 @@ var LIMITS = {
   microMcapEur: 5e4,
   youngAgeMinutes: 30,
   smartMoneyStrongWallets: 3,
-  serialMinLaunches: 10,
+  serialMinLaunches: 20,
   // serial-deployer factor needs at least this many prior coins…
   serialDeadRatio: 0.9,
   // …with at least this share dead/abandoned
@@ -153,7 +153,11 @@ var GEM_CRITERIA = {
   /** LP must be burned or locked. */
   requireLpSecured: true,
   /** No single non-LP wallet may hold more than this % of supply. */
-  maxLargestWalletPct: 10
+  maxLargestWalletPct: 10,
+  /** A clean audit isn't enough: people have to actually want it. */
+  minHolders: 250,
+  minRealBuyers24h: 10,
+  minLiquidityUsd: 7500
   /** Risk score must be at or below LIVE_FEED.notifyMaxScore, quality at or above LIVE_FEED.gemMinQuality. */
 };
 var DISCLAIMER = "Meme coins are extremely speculative and frequently go to zero. This tool reduces some risks; it cannot detect all scams and does not guarantee profits. Only risk money you can afford to lose. Not financial advice.";
@@ -289,6 +293,14 @@ function gemBackgroundCheck(a, risk, quality) {
   if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push("Dev is a serial launcher of coins that never graduate.");
   const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
   if (flow.verdict === "fake") blockers.push(flow.note);
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people === null) blockers.push("Real buyers (bots excluded) not known yet.");
+  else if (people < GEM_CRITERIA.minRealBuyers24h) blockers.push(`Only ${people} real buyer${people === 1 ? "" : "s"} in 24h (needs ${GEM_CRITERIA.minRealBuyers24h}+).`);
+  const holders = a.holders?.holderCount ?? null;
+  if (holders === null) blockers.push("Holder count not known yet.");
+  else if (holders < GEM_CRITERIA.minHolders) blockers.push(`Only ${holders} holders (needs ${GEM_CRITERIA.minHolders}+).`);
+  const liquidity = a.market?.liquidityEur ?? null;
+  if (liquidity !== null && liquidity < GEM_CRITERIA.minLiquidityUsd) blockers.push(`Only $${Math.round(liquidity / 100) / 10}k liquidity \u2014 hard to sell without crashing the price.`);
   if (GEM_CRITERIA.requireGraduated && a.launch?.bondingCurveComplete === false) {
     blockers.push("Still on the bonding curve \u2014 dev/insiders can dump at any moment.");
   }
@@ -314,7 +326,9 @@ function gemBackgroundCheck(a, risk, quality) {
   } else if (live.state === "DUMPING") {
     blockers.push(`Dumping right now: ${live.reasons[0] ?? "price falling hard."}`);
   }
-  if (a.deployer === null || a.deployer.priorLaunches === null && a.launch != null) {
+  if (a.deployer?.viaService) {
+    blockers.push("Made with a shared launch service \u2014 the real dev's history can't be checked.");
+  } else if (a.deployer === null || a.deployer.priorLaunches === null && a.launch != null) {
     blockers.push("Creator's launch history not checked yet.");
   }
   return { gem: blockers.length === 0, blockers };
@@ -436,7 +450,7 @@ function assessRugPotential(a, risk) {
   }
   if (whale === null) unverified.push("holder concentration");
   if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) {
-    hard.push("Creator is a serial launcher with mostly dead coins.");
+    soft.push("Dev has launched many coins before; almost none lasted.");
   }
   let verdict;
   if (hard.length > 0) verdict = "HIGH";

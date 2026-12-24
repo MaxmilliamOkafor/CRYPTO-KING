@@ -84,7 +84,7 @@ export function assessRugPotential(a: TokenAnalysis, risk: RiskResult): RugPoten
   if (whale === null) unverified.push('holder concentration');
 
   if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) {
-    hard.push('Creator is a serial launcher with mostly dead coins.');
+    soft.push('Dev has launched many coins before; almost none lasted.');
   }
 
   /* Verdict — hard vectors dominate; combinations of soft vectors escalate. */

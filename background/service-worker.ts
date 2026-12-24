@@ -1099,6 +1099,15 @@ function quickRowOf(mint: string, m: JupToken, rank: number, headline: string, a
   };
 }
 
+/** "1,400 holders · 62 real buyers 24h · +12% 24h" */
+function factsOf(a: TokenAnalysis): string {
+  const n = (v: number) => v.toLocaleString('en-US');
+  const h = a.holders?.holderCount ?? null;
+  const p = a.activity?.organicBuyers24h ?? null;
+  const c = a.market?.priceChange24h ?? null;
+  return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, c !== null && `${c >= 0 ? '+' : ''}${n(Math.round(c))}% 24h`].filter(Boolean).join(' · ');
+}
+
 function deepRowOf(mint: string, out: NonNullable<LhOut>, rank: number, ageDays: number): RadarRow {
   const e = out.early;
   const rooted = e.stage === 'ROOTED';
@@ -1120,7 +1129,7 @@ function deepRowOf(mint: string, out: NonNullable<LhOut>, rank: number, ageDays:
     ageDays,
     marketCapUsd: out.mcap,
     liquidityUsd: out.liq,
-    headline: passed ? (src.strengths[0] ?? null) : (src.disqualifiers[0] ?? src.concerns[0] ?? null),
+    headline: passed ? [factsOf(out.analysis), src.strengths[0]].filter(Boolean).join(' — ') : (src.disqualifiers[0] ?? src.concerns[0] ?? null),
     checkedAt: Date.now(),
     deepAt: Date.now(),
   };

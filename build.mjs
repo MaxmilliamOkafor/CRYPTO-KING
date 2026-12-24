@@ -4,6 +4,7 @@
  *   node build.mjs           one-shot build into dist/  (load the project folder OR dist/ unpacked)
  *   node build.mjs --watch   rebuild on change
  *   node build.mjs --test    bundle + run the riskScorer unit tests
+ *   node build.mjs --live    bundle + run the live data-source check
  *
  * dist/ layout mirrors manifest.json paths exactly:
  *   background/service-worker.js, content/content.js,
@@ -16,20 +17,22 @@ import { deflateSync } from 'node:zlib';
 import * as esbuild from 'esbuild';
 
 const watch = process.argv.includes('--watch');
-const test = process.argv.includes('--test');
+const live = process.argv.includes('--live');
+const test = live || process.argv.includes('--test');
 
 /* ── Unit tests ─────────────────────────────────────────────────────────── */
 async function runTests() {
+  const name = live ? 'live-check' : 'riskScorer.test';
   rmSync('.test-build', { recursive: true, force: true });
   await esbuild.build({
-    entryPoints: ['test/riskScorer.test.ts'],
+    entryPoints: [`test/${name}.ts`],
     bundle: true,
     platform: 'node',
     format: 'esm',
-    outfile: '.test-build/riskScorer.test.mjs',
+    outfile: `.test-build/${name}.mjs`,
     logLevel: 'error',
   });
-  const run = spawnSync('node', ['.test-build/riskScorer.test.mjs'], { stdio: 'inherit' });
+  const run = spawnSync('node', [`.test-build/${name}.mjs`], { stdio: 'inherit', env: { ...process.env, NODE_USE_ENV_PROXY: '1' } });
   process.exit(run.status ?? 1);
 }
 

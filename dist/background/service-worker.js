@@ -42,6 +42,7 @@ var GECKO = {
   /** Daily candles to request per coin (max useful window for the pillars). */
   historyDays: 90
 };
+var LAUNCH_SERVICE_MIN = 1e3;
 var ACTIVITY = {
   churnVolLiq: 20,
   extremeVolLiq: 150,
@@ -90,6 +91,8 @@ var EARLY_GEM = {
   /** Coins re-checked per tick (keeps the shared RPC budget sane). */
   checksPerTick: 6,
   /** Disqualifiers at launch. */
+  /** Below this many holders, how the supply is spread says nothing yet. */
+  minHoldersForSpread: 25,
   maxInsiderPct: 20,
   // supply held by wallets RugCheck's funding graph flags as insiders
   maxDevPct: 5,
@@ -338,7 +341,7 @@ var LIMITS = {
   microMcapEur: 5e4,
   youngAgeMinutes: 30,
   smartMoneyStrongWallets: 3,
-  serialMinLaunches: 10,
+  serialMinLaunches: 20,
   // serial-deployer factor needs at least this many prior coins…
   serialDeadRatio: 0.9,
   // …with at least this share dead/abandoned
@@ -512,7 +515,11 @@ var GEM_CRITERIA = {
   /** LP must be burned or locked. */
   requireLpSecured: true,
   /** No single non-LP wallet may hold more than this % of supply. */
-  maxLargestWalletPct: 10
+  maxLargestWalletPct: 10,
+  /** A clean audit isn't enough: people have to actually want it. */
+  minHolders: 250,
+  minRealBuyers24h: 10,
+  minLiquidityUsd: 7500
   /** Risk score must be at or below LIVE_FEED.notifyMaxScore, quality at or above LIVE_FEED.gemMinQuality. */
 };
 var MITIGATION_CAP = 15;
@@ -641,8 +648,10 @@ async function fetchJson(url, init, opts = {}) {
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
       if (!res.ok) {
-        if (res.status === 404 && opts.missOk) record(host, true, 404);
-        else {
+        if (res.status === 404 && opts.missOk || res.status === 400 && opts.refusalOk) {
+          record(host, true, res.status);
+          cooldown.delete(host);
+        } else {
           failed(res.status);
           console.warn(`[CRYPTO-KING] ${host} responded ${res.status} for ${url.slice(0, 200)}`);
         }
@@ -863,7 +872,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   const lp = a.market?.lpStatus ?? "unknown";
   if (!onCurve && (lp === "unlocked" || lp === "deployer_held")) hard("Liquidity can be pulled (LP not burned/locked).");
   if (L?.bannedOnPlatform === true) hard("Banned on its own launchpad.");
-  if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) hard("Creator is a serial launcher of dead coins.");
+  const farmer = risk.reasons.some((r) => /^Serial launcher/.test(r.text));
   const dev = a.holders?.devHoldsPct ?? null;
   if (dev !== null && dev > t.maxDevPct) hard(`Dev holds ${dev.toFixed(1)}% \u2014 they'd be selling into your hold.`);
   const whale = a.holders?.largestNonLpWalletPct ?? null;
@@ -892,29 +901,31 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (has.tg) cm.score += 4;
   if (has.site && has.x && has.tg) cm.good.push("Website, X and Telegram \u2014 a team that intends to stay.");
   else if (has.site && has.x) cm.good.push("Has a website and X.");
-  else if (!has.site && !has.x && !has.tg) cm.bad.push("No website, X or Telegram \u2014 nowhere for a community to form.");
+  else if (!has.site && !has.x && !has.tg) cm.bad.push("No website, X or Telegram of its own \u2014 nowhere for a community to form.");
   else cm.bad.push(`Missing ${[!has.site && "website", !has.x && "X", !has.tg && "Telegram"].filter(Boolean).join(", ")}.`);
   if (holders === null) cm.unknown.push("holder count");
   else {
     cm.score += holders >= 1e3 ? 10 : holders >= 500 ? 8 : holders >= 250 ? 6 : holders >= 100 ? 4 : holders >= 40 ? 2 : 0;
-    if (holders >= 250) cm.good.push(`${holders.toLocaleString("en-US")} holders.`);
+    if (holders >= 250) cm.good.unshift(`${holders.toLocaleString("en-US")} holders.`);
     else if (holders < 40) cm.bad.push(`Only ${holders} holders so far.`);
   }
   const fl = acc(30);
-  if (top10 === null) fl.unknown.push("top-10 concentration");
+  const tooFew = holders !== null && holders < t.minHoldersForSpread;
+  if (top10 === null || tooFew) fl.unknown.push("top-10 concentration");
   else {
     fl.score += top10 <= 15 ? 11 : top10 <= 20 ? 9 : top10 <= 25 ? 6 : top10 <= 30 ? 3 : 0;
     (top10 <= 22 ? fl.good : fl.bad).push(`Top 10 wallets hold ${top10.toFixed(1)}% (pool excluded).`);
   }
   if (whale === null) fl.unknown.push("largest single wallet (full check)");
   else fl.score += whale <= 3 ? 7 : whale <= 4 ? 5 : whale <= 6 ? 2 : 0;
-  if (dev === null) fl.unknown.push("dev holdings");
+  if (dev === null || tooFew) fl.unknown.push("dev holdings");
   else {
     fl.score += dev <= 0.5 ? 6 : dev <= 2 ? 4 : dev <= t.maxDevPct ? 2 : 0;
     if (dev <= 0.5) fl.good.push("Dev holds almost nothing \u2014 no team bag over your head.");
   }
   const d = a.deployer;
-  if (d?.priorLaunches == null) fl.unknown.push("dev's launch history");
+  if (d?.viaService) fl.unknown.push("dev's launch history (made with a launch service, so the real dev is hidden)");
+  else if (d?.priorLaunches == null) fl.unknown.push("dev's launch history");
   else if (d.priorLaunches === 0) {
     fl.score += 4;
     fl.good.push("Dev's first coin \u2014 not a launch farm.");
@@ -934,11 +945,18 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     else if (prog < 6 && ageHours !== null && ageHours > 0.25) mo.bad.push(`Stalling \u2014 ${prog.toFixed(0)}% of the curve after ${fmtAge(ageHours)}.`);
   }
   const people = act?.organicBuyers1h ?? null;
-  if (people === null) mo.unknown.push("real buyers");
-  else {
+  const net = act?.netBuyers1h ?? null;
+  if (people === null) {
+    mo.unknown.push("real buyers (bots excluded)");
+    if (net !== null) {
+      mo.score += net >= 100 ? 8 : net >= 40 ? 6 : net >= 15 ? 4 : net >= 5 ? 1 : 0;
+      if (net >= 40) mo.good.push(`${net.toLocaleString("en-US")} more wallets buying than selling this hour.`);
+      else if (net < 5 && ageHours !== null && ageHours > 0.08) mo.bad.push("Almost nobody is buying and holding it.");
+    }
+  } else {
     mo.score += people >= 25 ? 10 : people >= 12 ? 8 : people >= 5 ? 5 : people >= 2 ? 2 : 0;
     if (people >= 12) mo.good.push(`${people} real people (not bots) bought in the last hour.`);
-    else if (people === 0) mo.bad.push("No real buyers in the last hour \u2014 only bots.");
+    else if (people === 0) mo.bad.push("No real buyers in the last hour.");
   }
   const pace = holderPace(holders, ageHours, act);
   if (pace === null) mo.unknown.push("holder growth");
@@ -990,7 +1008,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   let verdict;
   if (risk.insufficientData) verdict = "NO_DATA";
   else if (dq.length > 0) verdict = "REJECT";
-  else if (score >= t.strongScore && coreVerified) verdict = "STRONG";
+  else if (score >= t.strongScore && coreVerified && !farmer) verdict = "STRONG";
   else if (score >= t.promisingScore) verdict = "PROMISING";
   else verdict = "WEAK";
   return {
@@ -1000,7 +1018,8 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     pillars,
     disqualifiers: dq,
     hardBreak: dq.length > 0 && !softOnly,
-    strengths: pillars.flatMap((p) => p.good),
+    // Evidence of people first — it's what the one-line summary shows.
+    strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
     concerns: pillars.flatMap((p) => p.bad),
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,
@@ -1132,6 +1151,8 @@ function buildPicks(gems, radar, feed, max = 20) {
     if (g.status !== "ACTIVE" || !PASS.has(g.verdict)) continue;
     const last = g.snapshots[g.snapshots.length - 1];
     if (last?.dead) continue;
+    const seen = out.get(g.address);
+    const event = g.events[0]?.text ?? null;
     out.set(g.address, {
       address: g.address,
       symbol: g.symbol,
@@ -1141,8 +1162,9 @@ function buildPicks(gems, radar, feed, max = 20) {
       verdict: g.verdict,
       stage: g.stage,
       marketCapUsd: g.lastMcap,
-      ageHours: null,
-      headline: g.events[0]?.text ?? null,
+      ageHours: seen?.ageHours ?? null,
+      // "Spotted at $X" says nothing about WHY — prefer the reason it passed.
+      headline: event?.startsWith("Spotted") ? seen?.headline ?? event : event,
       multiple: g.lastMcap !== null && g.spottedMcap > 0 ? g.lastMcap / g.spottedMcap : null,
       deepChecked: true
     });
@@ -1167,6 +1189,158 @@ function buildPicks(gems, radar, feed, max = 20) {
     });
   }
   return [...out.values()].sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1)).slice(0, max);
+}
+
+// lib/jupiterTokens.ts
+var BASE58_RE2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+var TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+var SOL_MINT = "So11111111111111111111111111111111111111112";
+var pos = (v) => v !== null && v >= 0 ? v : null;
+var pct = (v) => v !== null && v >= 0 && v <= 100 ? v : null;
+function parseStats(x) {
+  const n = (k) => asNumber(pick(x, [k]));
+  const sum = (a, b) => a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+  return {
+    priceChange: n("priceChange"),
+    holderChange: n("holderChange"),
+    volumeUsd: sum(n("buyVolume"), n("sellVolume")),
+    organicVolumeUsd: sum(n("buyOrganicVolume"), n("sellOrganicVolume")),
+    buys: pos(n("numBuys")),
+    sells: pos(n("numSells")),
+    traders: pos(n("numTraders")),
+    organicBuyers: pos(n("numOrganicBuyers")),
+    netBuyers: n("numNetBuyers")
+  };
+}
+function curveProgressFromPrice(priceUsd, solUsd2) {
+  if (priceUsd === null || solUsd2 === null || priceUsd <= 0 || solUsd2 <= 0) return null;
+  const realSol = Math.sqrt(priceUsd / solUsd2 * 30 * 1073e6) - 30;
+  if (realSol < -1.5) return null;
+  return Math.min(100, Math.max(0, realSol) / 85 * 100);
+}
+function parseJupToken(x, solUsd2, now2 = Date.now()) {
+  const mint = asString(pick(x, ["id"]));
+  if (!mint || !BASE58_RE2.test(mint)) return null;
+  const launchpad = asString(pick(x, ["launchpad"]));
+  const graduated = pick(x, ["graduatedPool", "graduatedAt"]) !== void 0 ? true : launchpad !== null ? false : null;
+  const circ = asNumber(pick(x, ["circSupply"]));
+  const total = asNumber(pick(x, ["totalSupply"]));
+  const mayhem = launchpad === "pump.fun" && circ !== null && total !== null && circ > 0 && total / circ > 1.5;
+  const created = asString(pick(x, ["createdAt"])) ?? asString(pick(x, ["firstPool.createdAt"]));
+  const createdMs = created ? Date.parse(created) : NaN;
+  const audit = pick(x, ["audit"]);
+  const flag = (k) => {
+    const v = pick(audit, [k]);
+    return typeof v === "boolean" ? v : null;
+  };
+  const mintOff = flag("mintAuthorityDisabled");
+  const freezeOff = flag("freezeAuthorityDisabled");
+  const rawTop = pct(asNumber(pick(audit, ["topHoldersPercentage"])));
+  const share = circ !== null && total !== null && circ > 0 ? total / circ : 1;
+  const unmayhem = (v, botShare) => v === null ? null : mayhem ? Math.min(100, Math.max(0, v - botShare) * share) : v;
+  const top10Pct = unmayhem(rawTop, 50);
+  const rawDev = pct(asNumber(pick(audit, ["devBalancePercentage"])));
+  const devPct = rawDev !== null ? unmayhem(rawDev, 0) : rawTop !== null ? 0 : null;
+  const priceUsd = pos(asNumber(pick(x, ["usdPrice"])));
+  return {
+    mint,
+    symbol: asString(pick(x, ["symbol"])),
+    name: asString(pick(x, ["name"])),
+    decimals: asNumber(pick(x, ["decimals"])),
+    twitter: asString(pick(x, ["twitter"])),
+    telegram: asString(pick(x, ["telegram"])),
+    website: asString(pick(x, ["website"])),
+    dev: asString(pick(x, ["dev"])),
+    isToken2022: asString(pick(x, ["tokenProgram"])) === null ? null : pick(x, ["tokenProgram"]) === TOKEN_2022_PROGRAM,
+    launchpad,
+    graduated,
+    createdMs: Number.isFinite(createdMs) ? createdMs : null,
+    holderCount: pos(asNumber(pick(x, ["holderCount"]))),
+    priceUsd,
+    marketCapUsd: pos(asNumber(pick(x, ["mcap", "fdv"]))),
+    liquidityUsd: pos(asNumber(pick(x, ["liquidity"]))),
+    // Jupiter only ever sends the flag as true; a missing flag with an audit
+    // present means the authority is still there.
+    mintAuthorityActive: mintOff !== null ? !mintOff : pick(x, ["mintAuthority"]) !== void 0 ? true : null,
+    freezeAuthorityActive: freezeOff !== null ? !freezeOff : pick(x, ["freezeAuthority"]) !== void 0 ? true : null,
+    top10Pct,
+    devPct,
+    devLaunches: pos(asNumber(pick(audit, ["devMints"]))),
+    devGraduated: pick(audit, ["devMints"]) !== void 0 ? pos(asNumber(pick(audit, ["devMigrations"]))) ?? 0 : null,
+    suspicious: flag("isSus") === true,
+    mayhem,
+    organicScore: asNumber(pick(x, ["organicScore"])),
+    m5: parseStats(pick(x, ["stats5m"])),
+    h1: parseStats(pick(x, ["stats1h"])),
+    h6: parseStats(pick(x, ["stats6h"])),
+    h24: parseStats(pick(x, ["stats24h"])),
+    curveProgressPct: graduated === true ? 100 : launchpad === "pump.fun" && !mayhem ? curveProgressFromPrice(priceUsd, solUsd2) : null,
+    at: now2
+  };
+}
+function realBuyers(j, w) {
+  if (w.organicBuyers !== null) return w.organicBuyers;
+  if (w.traders === null) return null;
+  const judged = (j.organicScore ?? 0) > 0 || j.createdMs !== null && j.at - j.createdMs >= 24 * 36e5;
+  return judged ? 0 : null;
+}
+var cache = /* @__PURE__ */ new Map();
+var TTL_MS = 45e3;
+var CACHE_MAX = 3e3;
+var solUsd = null;
+async function jupGet(path) {
+  for (const base of JUPITER.bases) {
+    const json = await fetchJson(base + path);
+    if (json !== null) return json;
+  }
+  return null;
+}
+function remember(list) {
+  if (!Array.isArray(list)) return [];
+  const sol = list.find((t) => pick(t, ["id"]) === SOL_MINT);
+  if (sol) solUsd = asNumber(pick(sol, ["usdPrice"])) ?? solUsd;
+  if (cache.size > CACHE_MAX) cache.clear();
+  const out = [];
+  for (const x of list) {
+    const j = parseJupToken(x, solUsd);
+    if (!j || j.mint === SOL_MINT) continue;
+    cache.set(j.mint, { j, at: j.at });
+    out.push(j);
+  }
+  return out;
+}
+async function primeJupTokens(mints, fresh = false) {
+  if (MOCK_MODE || !JUPITER.enabled) return;
+  const now2 = Date.now();
+  const need = [...new Set(mints)].filter((m) => {
+    if (!BASE58_RE2.test(m)) return false;
+    const hit = cache.get(m);
+    return fresh || !hit || now2 - hit.at > TTL_MS;
+  });
+  for (let i = 0; i < need.length; i += 99) {
+    const chunk = need.slice(i, i + 99);
+    const list = await jupGet(`/tokens/v2/search?query=${[SOL_MINT, ...chunk].join(",")}`);
+    if (!Array.isArray(list)) continue;
+    const got = new Set(remember(list).map((j) => j.mint));
+    for (const m of chunk) if (!got.has(m)) cache.set(m, { j: null, at: Date.now() });
+  }
+}
+function peekJupToken(mint) {
+  return cache.get(mint)?.j;
+}
+async function getJupToken(mint, fresh = false) {
+  await primeJupTokens([mint], fresh);
+  return cache.get(mint)?.j ?? null;
+}
+async function fetchJupRecent() {
+  if (MOCK_MODE || !JUPITER.enabled) return null;
+  if (solUsd === null) await primeJupTokens([], true).then(() => jupGet(`/tokens/v2/search?query=${SOL_MINT}`).then(remember));
+  const list = await jupGet("/tokens/v2/recent");
+  return Array.isArray(list) ? remember(list) : null;
+}
+async function fetchJupList(list) {
+  if (MOCK_MODE || !JUPITER.enabled) return [];
+  return remember(await jupGet(`/tokens/v2/${list}?limit=100`));
 }
 
 // lib/radarScreen.ts
@@ -1200,7 +1374,7 @@ function quickScreen(j, ageDays, t = LONG_HOLD) {
   if (j.suspicious) return fail("Flagged as suspicious by Jupiter.");
   if (j.top10Pct !== null && j.top10Pct > t.maxTop10Pct) return fail(`Top 10 hold ${j.top10Pct.toFixed(0)}%.`);
   if (j.devPct !== null && j.devPct > t.maxDevPct) return fail(`Dev holds ${j.devPct.toFixed(1)}%.`);
-  const people = j.h24.organicBuyers ?? (j.h24.traders !== null ? 0 : null);
+  const people = realBuyers(j, j.h24);
   const flow = assessFlow(j.h24.volumeUsd, liq, people === null ? null : { ...NO_ACTIVITY, organicBuyers24h: people });
   if (flow.verdict === "fake") return fail(flow.note);
   if (people !== null && people < 3) return fail(`Only ${people} real ${people === 1 ? "buyer" : "buyers"} in 24h \u2014 the rest is bots.`);
@@ -1273,7 +1447,7 @@ function assessRugPotential(a, risk) {
   }
   if (whale === null) unverified.push("holder concentration");
   if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) {
-    hard.push("Creator is a serial launcher with mostly dead coins.");
+    soft.push("Dev has launched many coins before; almost none lasted.");
   }
   let verdict;
   if (hard.length > 0) verdict = "HIGH";
@@ -1311,7 +1485,7 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
   const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
   if (flow.verdict === "fake") disqualifiers.push(flow.note);
   if (a.suspicious === true) disqualifiers.push("Flagged as suspicious by Jupiter.");
-  if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) disqualifiers.push("Creator is a serial launcher of dead coins.");
+  const farmer = risk.reasons.some((r) => /^Serial launcher/.test(r.text));
   const sv = acc2(20);
   const age = x.ageDays;
   if (age === null) sv.unknown.push("coin age");
@@ -1368,6 +1542,10 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
   else {
     ds.score += dev <= 1 ? 4 : dev <= 3 ? 2 : 0;
     if (dev <= 1) ds.good.push("Dev holds ~nothing \u2014 no team bag waiting to sell.");
+  }
+  if (farmer) {
+    ds.score = Math.max(0, ds.score - 5);
+    ds.bad.push(`Dev has launched ${a.deployer?.priorLaunches} coins before \u2014 few of them stick around.`);
   }
   const lq = acc2(15);
   if (lp === "burned") {
@@ -1467,7 +1645,7 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
   else if (disqualifiers.length > 0) tier = "NOT_A_HOLD";
   else if (age !== null && age < t.minAgeDays) tier = "TOO_EARLY";
   else if (mcap !== null && mcap > t.lateMcapUsd) tier = "LATE";
-  else if (score >= t.candidateScore && coreVerified) tier = "CANDIDATE";
+  else if (score >= t.candidateScore && coreVerified && !farmer) tier = "CANDIDATE";
   else if (score >= t.watchScore) tier = "WATCH";
   else tier = "WEAK";
   const strengths = pillars.flatMap((p) => p.good);
@@ -1522,150 +1700,45 @@ function fmtDays(d) {
   return d < 1 ? `${Math.round(d * 24)}h` : `${Math.floor(d)} day${Math.floor(d) === 1 ? "" : "s"}`;
 }
 
-// lib/jupiterTokens.ts
-var BASE58_RE2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-var TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-var SOL_MINT = "So11111111111111111111111111111111111111112";
-var pos = (v) => v !== null && v >= 0 ? v : null;
-var pct = (v) => v !== null && v >= 0 && v <= 100 ? v : null;
-function parseStats(x) {
-  const n = (k) => asNumber(pick(x, [k]));
-  const sum = (a, b) => a === null && b === null ? null : (a ?? 0) + (b ?? 0);
-  return {
-    priceChange: n("priceChange"),
-    holderChange: n("holderChange"),
-    volumeUsd: sum(n("buyVolume"), n("sellVolume")),
-    organicVolumeUsd: sum(n("buyOrganicVolume"), n("sellOrganicVolume")),
-    buys: pos(n("numBuys")),
-    sells: pos(n("numSells")),
-    traders: pos(n("numTraders")),
-    organicBuyers: pos(n("numOrganicBuyers")),
-    netBuyers: n("numNetBuyers")
-  };
-}
-function curveProgressFromPrice(priceUsd, solUsd2) {
-  if (priceUsd === null || solUsd2 === null || priceUsd <= 0 || solUsd2 <= 0) return null;
-  const realSol = Math.sqrt(priceUsd / solUsd2 * 30 * 1073e6) - 30;
-  if (realSol < -1.5) return null;
-  return Math.min(100, Math.max(0, realSol) / 85 * 100);
-}
-function parseJupToken(x, solUsd2, now2 = Date.now()) {
-  const mint = asString(pick(x, ["id"]));
-  if (!mint || !BASE58_RE2.test(mint)) return null;
-  const launchpad = asString(pick(x, ["launchpad"]));
-  const graduated = pick(x, ["graduatedPool", "graduatedAt"]) !== void 0 ? true : launchpad !== null ? false : null;
-  const circ = asNumber(pick(x, ["circSupply"]));
-  const total = asNumber(pick(x, ["totalSupply"]));
-  const mayhem = launchpad === "pump.fun" && circ !== null && total !== null && circ > 0 && total / circ > 1.5;
-  const created = asString(pick(x, ["createdAt"])) ?? asString(pick(x, ["firstPool.createdAt"]));
-  const createdMs = created ? Date.parse(created) : NaN;
-  const audit = pick(x, ["audit"]);
-  const flag = (k) => {
-    const v = pick(audit, [k]);
-    return typeof v === "boolean" ? v : null;
-  };
-  const mintOff = flag("mintAuthorityDisabled");
-  const freezeOff = flag("freezeAuthorityDisabled");
-  const rawTop = pct(asNumber(pick(audit, ["topHoldersPercentage"])));
-  const share = circ !== null && total !== null && circ > 0 ? total / circ : 1;
-  const unmayhem = (v, botShare) => v === null ? null : mayhem ? Math.min(100, Math.max(0, v - botShare) * share) : v;
-  const top10Pct = unmayhem(rawTop, 50);
-  const rawDev = pct(asNumber(pick(audit, ["devBalancePercentage"])));
-  const devPct = rawDev !== null ? unmayhem(rawDev, 0) : rawTop !== null ? 0 : null;
-  const priceUsd = pos(asNumber(pick(x, ["usdPrice"])));
-  return {
-    mint,
-    symbol: asString(pick(x, ["symbol"])),
-    name: asString(pick(x, ["name"])),
-    decimals: asNumber(pick(x, ["decimals"])),
-    twitter: asString(pick(x, ["twitter"])),
-    telegram: asString(pick(x, ["telegram"])),
-    website: asString(pick(x, ["website"])),
-    dev: asString(pick(x, ["dev"])),
-    isToken2022: asString(pick(x, ["tokenProgram"])) === null ? null : pick(x, ["tokenProgram"]) === TOKEN_2022_PROGRAM,
-    launchpad,
-    graduated,
-    createdMs: Number.isFinite(createdMs) ? createdMs : null,
-    holderCount: pos(asNumber(pick(x, ["holderCount"]))),
-    priceUsd,
-    marketCapUsd: pos(asNumber(pick(x, ["mcap", "fdv"]))),
-    liquidityUsd: pos(asNumber(pick(x, ["liquidity"]))),
-    // Jupiter only ever sends the flag as true; a missing flag with an audit
-    // present means the authority is still there.
-    mintAuthorityActive: mintOff !== null ? !mintOff : pick(x, ["mintAuthority"]) !== void 0 ? true : null,
-    freezeAuthorityActive: freezeOff !== null ? !freezeOff : pick(x, ["freezeAuthority"]) !== void 0 ? true : null,
-    top10Pct,
-    devPct,
-    devLaunches: pos(asNumber(pick(audit, ["devMints"]))),
-    devGraduated: pick(audit, ["devMints"]) !== void 0 ? pos(asNumber(pick(audit, ["devMigrations"]))) ?? 0 : null,
-    suspicious: flag("isSus") === true,
-    mayhem,
-    organicScore: asNumber(pick(x, ["organicScore"])),
-    m5: parseStats(pick(x, ["stats5m"])),
-    h1: parseStats(pick(x, ["stats1h"])),
-    h6: parseStats(pick(x, ["stats6h"])),
-    h24: parseStats(pick(x, ["stats24h"])),
-    curveProgressPct: graduated === true ? 100 : launchpad === "pump.fun" && !mayhem ? curveProgressFromPrice(priceUsd, solUsd2) : null,
-    at: now2
-  };
-}
-var cache = /* @__PURE__ */ new Map();
-var TTL_MS = 45e3;
-var CACHE_MAX = 3e3;
-var solUsd = null;
-async function jupGet(path) {
-  for (const base of JUPITER.bases) {
-    const json = await fetchJson(base + path);
-    if (json !== null) return json;
-  }
-  return null;
-}
-function remember(list) {
-  if (!Array.isArray(list)) return [];
-  const sol = list.find((t) => pick(t, ["id"]) === SOL_MINT);
-  if (sol) solUsd = asNumber(pick(sol, ["usdPrice"])) ?? solUsd;
-  if (cache.size > CACHE_MAX) cache.clear();
-  const out = [];
-  for (const x of list) {
-    const j = parseJupToken(x, solUsd);
-    if (!j || j.mint === SOL_MINT) continue;
-    cache.set(j.mint, { j, at: j.at });
-    out.push(j);
-  }
-  return out;
-}
-async function primeJupTokens(mints, fresh = false) {
-  if (MOCK_MODE || !JUPITER.enabled) return;
-  const now2 = Date.now();
-  const need = [...new Set(mints)].filter((m) => {
-    if (!BASE58_RE2.test(m)) return false;
-    const hit = cache.get(m);
-    return fresh || !hit || now2 - hit.at > TTL_MS;
-  });
-  for (let i = 0; i < need.length; i += 99) {
-    const chunk = need.slice(i, i + 99);
-    const list = await jupGet(`/tokens/v2/search?query=${[SOL_MINT, ...chunk].join(",")}`);
-    if (!Array.isArray(list)) continue;
-    const got = new Set(remember(list).map((j) => j.mint));
-    for (const m of chunk) if (!got.has(m)) cache.set(m, { j: null, at: Date.now() });
+// lib/socials.ts
+var RESERVED_X = /* @__PURE__ */ new Set(["i", "home", "search", "explore", "intent", "share", "hashtag", "settings", "messages", "notifications"]);
+var FAMOUS_X = /* @__PURE__ */ new Set(["elonmusk", "realdonaldtrump", "potus", "whitehouse", "x", "grok", "pumpdotfun", "solana", "toly", "cz_binance", "vitalikbuterin", "openai", "nasa", "a1lon9"]);
+var SHARED_HOSTS = /(^|\.)(x\.com|twitter\.com|t\.me|telegram\.(me|org)|youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|reddit\.com|wikipedia\.org|google\.com|medium\.com|discord\.(gg|com)|pump\.fun|dexscreener\.com|dextools\.io|gmgn\.ai|solscan\.io|birdeye\.so|jup\.ag|truthsocial\.com|twitch\.tv|change\.org|flightradar24\.com|polymarket\.com|bloomberg\.com|reuters\.com|bbc\.(com|co\.uk)|cnn\.com|yahoo\.com|gov|gov\.uk)$/i;
+function parse(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+    return u.hostname.includes(".") ? u : null;
+  } catch {
+    return null;
   }
 }
-function peekJupToken(mint) {
-  return cache.get(mint)?.j;
+var norm = (s) => (s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function ownX(url, symbol, name) {
+  const u = parse(url);
+  if (!u || !/(^|\.)(x|twitter)\.com$/i.test(u.hostname)) return null;
+  const [first, second, third] = u.pathname.split("/").filter(Boolean);
+  if (!first) return null;
+  if (first === "i" && second === "communities" && third) return `https://x.com/i/communities/${third}`;
+  const handle2 = first.replace(/^@/, "").toLowerCase();
+  if (RESERVED_X.has(handle2) || FAMOUS_X.has(handle2) || !/^\w{1,15}$/.test(handle2)) return null;
+  if (second) {
+    const h = norm(handle2);
+    const mine = [norm(symbol), norm(name)].some((n) => n.length >= 3 && h.includes(n));
+    if (!mine) return null;
+  }
+  return `https://x.com/${first.replace(/^@/, "")}`;
 }
-async function getJupToken(mint, fresh = false) {
-  await primeJupTokens([mint], fresh);
-  return cache.get(mint)?.j ?? null;
+function ownWebsite(url) {
+  const u = parse(url);
+  if (!u || SHARED_HOSTS.test(u.hostname)) return null;
+  const parts = u.pathname.split("/").filter(Boolean);
+  if (parts.length > 1 || (parts[0]?.length ?? 0) > 24) return null;
+  return u.href;
 }
-async function fetchJupRecent() {
-  if (MOCK_MODE || !JUPITER.enabled) return null;
-  if (solUsd === null) await primeJupTokens([], true).then(() => jupGet(`/tokens/v2/search?query=${SOL_MINT}`).then(remember));
-  const list = await jupGet("/tokens/v2/recent");
-  return Array.isArray(list) ? remember(list) : null;
-}
-async function fetchJupList(list) {
-  if (MOCK_MODE || !JUPITER.enabled) return [];
-  return remember(await jupGet(`/tokens/v2/${list}?limit=100`));
+function ownTelegram(url) {
+  const u = parse(url);
+  return u && /(^|\.)(t|telegram)\.me$/i.test(u.hostname) && u.pathname.length > 1 ? u.href : null;
 }
 
 // lib/lpStatus.ts
@@ -1777,8 +1850,8 @@ function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote, now: 
   const activity = jup ? {
     holderChange1h: jup.h1.holderChange,
     holderChange24h: jup.h24.holderChange,
-    organicBuyers1h: jup.h1.organicBuyers ?? (jup.h1.traders !== null ? 0 : null),
-    organicBuyers24h: jup.h24.organicBuyers ?? (jup.h24.traders !== null ? 0 : null),
+    organicBuyers1h: realBuyers(jup, jup.h1),
+    organicBuyers24h: realBuyers(jup, jup.h24),
     traders1h: jup.h1.traders,
     traders24h: jup.h24.traders,
     netBuyers1h: jup.h1.netBuyers,
@@ -1787,6 +1860,9 @@ function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote, now: 
   } : null;
   const deployer = (() => {
     if (!jup || jup.devLaunches === null) return null;
+    if (jup.devLaunches >= LAUNCH_SERVICE_MIN) {
+      return { priorRugs: null, fundingSource: "unknown", priorLaunches: null, priorDeadLaunches: null, graduatedLaunches: null, viaService: true };
+    }
     const prior = Math.max(0, jup.devLaunches - 1);
     const grads = Math.min(prior, Math.max(0, (jup.devGraduated ?? 0) - (jup.graduated === true ? 1 : 0)));
     return {
@@ -1798,14 +1874,16 @@ function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote, now: 
       graduatedLaunches: grads
     };
   })();
-  const socials = jup || gmgn.socials || dex ? {
-    website: gmgn.socials?.website ?? jup?.website ?? dex?.website ?? null,
-    twitter: gmgn.socials?.twitter ?? jup?.twitter ?? dex?.twitter ?? null,
-    telegram: gmgn.socials?.telegram ?? jup?.telegram ?? dex?.telegram ?? null,
-    verified: gmgn.socials?.verified ?? null
-  } : null;
   const symbol = jup?.symbol ?? gmgn.symbol ?? dex?.symbol ?? null;
   const name = jup?.name ?? gmgn.name ?? dex?.name ?? null;
+  const from = [gmgn.socials, jup, dex];
+  const firstOf = (f) => from.map(f).find((v) => v !== null) ?? null;
+  const socials = jup || gmgn.socials || dex ? {
+    website: firstOf((s) => ownWebsite(s?.website)),
+    twitter: firstOf((s) => ownX(s?.twitter, symbol, name)),
+    telegram: firstOf((s) => ownTelegram(s?.telegram)),
+    verified: gmgn.socials?.verified ?? null
+  } : null;
   const born = [jup?.createdMs, dex?.pairCreatedMs].filter((v) => v != null && v > 0 && v <= now2 + 6e4);
   const ageMinutes = born.length ? Math.max(0, (now2 - Math.min(...born)) / 6e4) : gmgn.ageMinutes;
   return {
@@ -2045,6 +2123,14 @@ function gemBackgroundCheck(a, risk, quality) {
   if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push("Dev is a serial launcher of coins that never graduate.");
   const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
   if (flow.verdict === "fake") blockers.push(flow.note);
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people === null) blockers.push("Real buyers (bots excluded) not known yet.");
+  else if (people < GEM_CRITERIA.minRealBuyers24h) blockers.push(`Only ${people} real buyer${people === 1 ? "" : "s"} in 24h (needs ${GEM_CRITERIA.minRealBuyers24h}+).`);
+  const holders = a.holders?.holderCount ?? null;
+  if (holders === null) blockers.push("Holder count not known yet.");
+  else if (holders < GEM_CRITERIA.minHolders) blockers.push(`Only ${holders} holders (needs ${GEM_CRITERIA.minHolders}+).`);
+  const liquidity = a.market?.liquidityEur ?? null;
+  if (liquidity !== null && liquidity < GEM_CRITERIA.minLiquidityUsd) blockers.push(`Only $${Math.round(liquidity / 100) / 10}k liquidity \u2014 hard to sell without crashing the price.`);
   if (GEM_CRITERIA.requireGraduated && a.launch?.bondingCurveComplete === false) {
     blockers.push("Still on the bonding curve \u2014 dev/insiders can dump at any moment.");
   }
@@ -2070,7 +2156,9 @@ function gemBackgroundCheck(a, risk, quality) {
   } else if (live.state === "DUMPING") {
     blockers.push(`Dumping right now: ${live.reasons[0] ?? "price falling hard."}`);
   }
-  if (a.deployer === null || a.deployer.priorLaunches === null && a.launch != null) {
+  if (a.deployer?.viaService) {
+    blockers.push("Made with a shared launch service \u2014 the real dev's history can't be checked.");
+  } else if (a.deployer === null || a.deployer.priorLaunches === null && a.launch != null) {
     blockers.push("Creator's launch history not checked yet.");
   }
   return { gem: blockers.length === 0, blockers };
@@ -2085,7 +2173,7 @@ async function fetchSellQuote(mint, priceUsd, decimals, sizeUsd) {
   if (raw === null) return null;
   const query = `/swap/v1/quote?inputMint=${mint}&outputMint=${SOL_MINT2}&amount=${raw}&slippageBps=${JUPITER.slippageBps}&swapMode=ExactIn`;
   for (const base of JUPITER.bases) {
-    const q = parseSellQuote(await fetchJson(base + query), sizeUsd);
+    const q = parseSellQuote(await fetchJson(base + query, void 0, { refusalOk: true }), sizeUsd);
     if (q) return q;
   }
   return null;
@@ -4124,6 +4212,13 @@ function quickRowOf(mint, m, rank, headline, ageDays) {
     deepAt: null
   };
 }
+function factsOf(a) {
+  const n = (v) => v.toLocaleString("en-US");
+  const h = a.holders?.holderCount ?? null;
+  const p = a.activity?.organicBuyers24h ?? null;
+  const c = a.market?.priceChange24h ?? null;
+  return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, c !== null && `${c >= 0 ? "+" : ""}${n(Math.round(c))}% 24h`].filter(Boolean).join(" \xB7 ");
+}
 function deepRowOf(mint, out, rank, ageDays) {
   const e = out.early;
   const rooted = e.stage === "ROOTED";
@@ -4143,7 +4238,7 @@ function deepRowOf(mint, out, rank, ageDays) {
     ageDays,
     marketCapUsd: out.mcap,
     liquidityUsd: out.liq,
-    headline: passed ? src.strengths[0] ?? null : src.disqualifiers[0] ?? src.concerns[0] ?? null,
+    headline: passed ? [factsOf(out.analysis), src.strengths[0]].filter(Boolean).join(" \u2014 ") : src.disqualifiers[0] ?? src.concerns[0] ?? null,
     checkedAt: Date.now(),
     deepAt: Date.now()
   };

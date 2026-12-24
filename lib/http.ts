@@ -55,7 +55,7 @@ const COOLDOWN_FAILS_MS = 45_000;
  * lookups where that is true. It used to be assumed everywhere, which is how
  * pump.fun could REMOVE its API and still show a green health dot.
  */
-export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?: boolean } = {}): Promise<unknown | null> {
+export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?: boolean; refusalOk?: boolean } = {}): Promise<unknown | null> {
   const host = hostOf(url);
   const isRpc = init?.method === 'POST';
   let st = hostState.get(host);
@@ -85,7 +85,11 @@ export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
       if (!res.ok) {
-        if (res.status === 404 && opts.missOk) record(host, true, 404);
+        // missOk / refusalOk: the service answered, the answer is just "no".
+        if ((res.status === 404 && opts.missOk) || (res.status === 400 && opts.refusalOk)) {
+          record(host, true, res.status);
+          cooldown.delete(host);
+        }
         else {
           failed(res.status);
           console.warn(`[CRYPTO-KING] ${host} responded ${res.status} for ${url.slice(0, 200)}`);

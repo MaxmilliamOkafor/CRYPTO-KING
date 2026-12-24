@@ -70,6 +70,8 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
     if (g.status !== 'ACTIVE' || !PASS.has(g.verdict)) continue;
     const last = g.snapshots[g.snapshots.length - 1];
     if (last?.dead) continue;
+    const seen = out.get(g.address); // its radar row, if it has one
+    const event = g.events[0]?.text ?? null;
     out.set(g.address, {
       address: g.address,
       symbol: g.symbol,
@@ -79,8 +81,9 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       verdict: g.verdict,
       stage: g.stage,
       marketCapUsd: g.lastMcap,
-      ageHours: null,
-      headline: g.events[0]?.text ?? null,
+      ageHours: seen?.ageHours ?? null,
+      // "Spotted at $X" says nothing about WHY — prefer the reason it passed.
+      headline: event?.startsWith('Spotted') ? (seen?.headline ?? event) : event,
       multiple: g.lastMcap !== null && g.spottedMcap > 0 ? g.lastMcap / g.spottedMcap : null,
       deepChecked: true,
     });

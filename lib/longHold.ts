@@ -67,7 +67,7 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
   const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
   if (flow.verdict === 'fake') disqualifiers.push(flow.note as string);
   if (a.suspicious === true) disqualifiers.push('Flagged as suspicious by Jupiter.');
-  if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) disqualifiers.push('Creator is a serial launcher of dead coins.');
+  const farmer = risk.reasons.some((r) => /^Serial launcher/.test(r.text)); // capped at WATCH below
 
   /* ── 1. Survival (20) ────────────────────────────────────────────────── */
   const sv = acc(20);
@@ -133,6 +133,11 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
   else {
     ds.score += dev <= 1 ? 4 : dev <= 3 ? 2 : 0;
     if (dev <= 1) ds.good.push('Dev holds ~nothing — no team bag waiting to sell.');
+  }
+
+  if (farmer) {
+    ds.score = Math.max(0, ds.score - 5);
+    ds.bad.push(`Dev has launched ${a.deployer?.priorLaunches} coins before — few of them stick around.`);
   }
 
   /* ── 4. Liquidity health (15) ────────────────────────────────────────── */
@@ -252,7 +257,7 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
   else if (disqualifiers.length > 0) tier = 'NOT_A_HOLD';
   else if (age !== null && age < t.minAgeDays) tier = 'TOO_EARLY';
   else if (mcap !== null && mcap > t.lateMcapUsd) tier = 'LATE';
-  else if (score >= t.candidateScore && coreVerified) tier = 'CANDIDATE';
+  else if (score >= t.candidateScore && coreVerified && !farmer) tier = 'CANDIDATE';
   else if (score >= t.watchScore) tier = 'WATCH';
   else tier = 'WEAK';
 

@@ -15,7 +15,7 @@
 
 import { LONG_HOLD } from '../config.ts';
 import { assessFlow } from './activity.ts';
-import type { JupToken } from './jupiterTokens.ts';
+import { realBuyers, type JupToken } from './jupiterTokens.ts';
 import { assessLiveState } from './liveState.ts';
 import type { TokenActivity } from './types.ts';
 
@@ -63,7 +63,7 @@ export function quickScreen(j: JupToken, ageDays: number | null, t = LONG_HOLD):
   if (j.suspicious) return fail('Flagged as suspicious by Jupiter.');
   if (j.top10Pct !== null && j.top10Pct > t.maxTop10Pct) return fail(`Top 10 hold ${j.top10Pct.toFixed(0)}%.`);
   if (j.devPct !== null && j.devPct > t.maxDevPct) return fail(`Dev holds ${j.devPct.toFixed(1)}%.`);
-  const people = j.h24.organicBuyers ?? (j.h24.traders !== null ? 0 : null);
+  const people = realBuyers(j, j.h24);
   const flow = assessFlow(j.h24.volumeUsd, liq, people === null ? null : { ...NO_ACTIVITY, organicBuyers24h: people });
   if (flow.verdict === 'fake') return fail(flow.note as string);
   if (people !== null && people < 3) return fail(`Only ${people} real ${people === 1 ? 'buyer' : 'buyers'} in 24h — the rest is bots.`);

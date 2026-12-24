@@ -47,8 +47,9 @@ export async function fetchSellQuote(
     `/swap/v1/quote?inputMint=${mint}&outputMint=${SOL_MINT}&amount=${raw}` +
     `&slippageBps=${JUPITER.slippageBps}&swapMode=ExactIn`;
   for (const base of JUPITER.bases) {
-    // Jupiter answers 400 for "no route" — a real answer about the coin.
-    const q = parseSellQuote(await fetchJson(base + query), sizeUsd);
+    // 400 = "no route for this coin": an answer, not an outage. Counting it as
+    // a failure would pause the launch feed, which uses the same host.
+    const q = parseSellQuote(await fetchJson(base + query, undefined, { refusalOk: true }), sizeUsd);
     if (q) return q;
   }
   return null;

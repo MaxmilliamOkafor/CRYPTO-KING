@@ -123,6 +123,7 @@ await sw.evaluate((WALLETS) => {
       if (u.pathname === '/tokens/v2/recent') return [200, RECENT.map(token)];
       if (u.pathname === '/tokens/v2/search') return [200, (u.searchParams.get('query') ?? '').split(',').map(token).filter(Boolean)];
       if (/^\/tokens\/v2\/(toptrending|toporganicscore|toptraded)\/(1h|6h|24h)$/.test(u.pathname)) return [200, [M, W, Y, BIG, G2].map(token)];
+      if (u.pathname === '/swap/v1/quote' && u.searchParams.get('inputMint') === S) return [400, { error: 'No routes found', errorCode: 'NO_ROUTES_FOUND' }];
       if (u.pathname === '/swap/v1/quote') return [200, { outAmount: '999000', priceImpactPct: '0.0031', routePlan: [{ swapInfo: {} }] }];
       return [404, {}];
     }
@@ -249,6 +250,7 @@ const scan = () => pop.evaluate((m) => chrome.runtime.sendMessage({ type: 'ANALY
 const holdersOf = (x) => `largest ${x.analysis.holders?.largestNonLpWalletPct?.toFixed(2)}% · top10 ${x.analysis.holders?.top10Pct?.toFixed(2)}% · ${x.analysis.holders?.holderCount} holders`;
 const healthOf = async () => { const h = await pop.evaluate(() => chrome.runtime.sendMessage({ type: 'GET_HEALTH' })); return h.ok ? h.sources : []; };
 const health0 = await healthOf();
+const feedAgain = await pop.evaluate(() => chrome.runtime.sendMessage({ type: 'GET_LIVE_FEED' }));
 await pop.evaluate(() => chrome.runtime.sendMessage({ type: 'SET_SETTINGS', heliusKey: 'test-key-not-real-0000' }));
 const viaRpc = await scan();
 await sw.evaluate(() => { globalThis.__sc.rpcRefusesHolders = true; });
@@ -349,6 +351,7 @@ for (const [x, how] of [[viaRpc, 'with a Helius key'], [viaBackup, 'when Helius 
 }
 check(an.analysis.mint?.mintAuthorityActive === false && an.analysis.mint?.transferFeeBps === 0 && an.analysis.mint?.metadataMutable === false, 'authorities and token traps are checked without any key');
 check(health0.length > 0 && health0.every((r) => r.status === 'ok' || r.status === 'idle') && health0.every((r) => !r.note), 'health strip is all green, with no scare notes, when everything works');
+check(hits.some((h) => h.startsWith('400 ') && h.includes('/quote')) && feedAgain.ok && feedAgain.feed.length > 0, '"no sell route" answers do not count as an outage');
 check(health.find((r) => r.id === 'launches')?.status === 'ok', 'launch source stays green through the host failover');
 check(feedRes.ok && feedRes.launchesSeen === 9 && feedRes.feed.length === 9 && [...feedRes.feed].filter((r) => (r.early?.score ?? 0) >= 40 && r.early.verdict !== 'REJECT').length === 1, 'every launch is watched, and only the good one stands out');
 check(picks.ok && picks.picks[0]?.symbol === 'SURV' && picks.picks.some((p) => p.symbol === 'GEM2') && !picks.picks.some((p) => ['STONK', 'WASH', 'SEED'].includes(p.symbol)), 'Top Picks: best first, passing coins only (dropped seed excluded)');

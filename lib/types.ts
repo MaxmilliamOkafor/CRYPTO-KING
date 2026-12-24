@@ -133,6 +133,9 @@ export interface DeployerInfo {
   priorDeadLaunches: number | null;
   /** Of those, how many graduated their bonding curve (creator track record). */
   graduatedLaunches: number | null;
+  /** Launched through a shared launch service (thousands of coins from one
+   *  wallet): the counts above would describe the service, so they're null. */
+  viaService?: boolean;
 }
 
 export interface SocialInfo {

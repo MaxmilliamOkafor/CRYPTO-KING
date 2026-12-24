@@ -59,7 +59,9 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   const lp = a.market?.lpStatus ?? 'unknown';
   if (!onCurve && (lp === 'unlocked' || lp === 'deployer_held')) hard('Liquidity can be pulled (LP not burned/locked).');
   if (L?.bannedOnPlatform === true) hard('Banned on its own launchpad.');
-  if (risk.reasons.some((r) => /Serial launcher/.test(r.text))) hard('Creator is a serial launcher of dead coins.');
+  // Not proof of a rug, but never a top pick: these coins gain traction about
+  // half as often as the rest.
+  const farmer = risk.reasons.some((r) => /^Serial launcher/.test(r.text));
   const dev = a.holders?.devHoldsPct ?? null;
   if (dev !== null && dev > t.maxDevPct) hard(`Dev holds ${dev.toFixed(1)}% — they'd be selling into your hold.`);
   const whale = a.holders?.largestNonLpWalletPct ?? null;
@@ -92,31 +94,35 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   if (has.tg) cm.score += 4;
   if (has.site && has.x && has.tg) cm.good.push('Website, X and Telegram — a team that intends to stay.');
   else if (has.site && has.x) cm.good.push('Has a website and X.');
-  else if (!has.site && !has.x && !has.tg) cm.bad.push('No website, X or Telegram — nowhere for a community to form.');
+  else if (!has.site && !has.x && !has.tg) cm.bad.push('No website, X or Telegram of its own — nowhere for a community to form.');
   else cm.bad.push(`Missing ${[!has.site && 'website', !has.x && 'X', !has.tg && 'Telegram'].filter(Boolean).join(', ')}.`);
   if (holders === null) cm.unknown.push('holder count');
   else {
     cm.score += holders >= 1000 ? 10 : holders >= 500 ? 8 : holders >= 250 ? 6 : holders >= 100 ? 4 : holders >= 40 ? 2 : 0;
-    if (holders >= 250) cm.good.push(`${holders.toLocaleString('en-US')} holders.`);
+    if (holders >= 250) cm.good.unshift(`${holders.toLocaleString('en-US')} holders.`);
     else if (holders < 40) cm.bad.push(`Only ${holders} holders so far.`);
   }
 
   /* ── 2. Fair launch (30): can someone dump on you? ───────────────────── */
   const fl = acc(30);
-  if (top10 === null) fl.unknown.push('top-10 concentration');
+  // With a handful of holders the supply is still in the pool: "top 10 hold
+  // 2%" and "dev holds nothing" are true and mean nothing.
+  const tooFew = holders !== null && holders < t.minHoldersForSpread;
+  if (top10 === null || tooFew) fl.unknown.push('top-10 concentration');
   else {
     fl.score += top10 <= 15 ? 11 : top10 <= 20 ? 9 : top10 <= 25 ? 6 : top10 <= 30 ? 3 : 0;
     (top10 <= 22 ? fl.good : fl.bad).push(`Top 10 wallets hold ${top10.toFixed(1)}% (pool excluded).`);
   }
   if (whale === null) fl.unknown.push('largest single wallet (full check)');
   else fl.score += whale <= 3 ? 7 : whale <= 4 ? 5 : whale <= 6 ? 2 : 0;
-  if (dev === null) fl.unknown.push('dev holdings');
+  if (dev === null || tooFew) fl.unknown.push('dev holdings');
   else {
     fl.score += dev <= 0.5 ? 6 : dev <= 2 ? 4 : dev <= t.maxDevPct ? 2 : 0;
     if (dev <= 0.5) fl.good.push('Dev holds almost nothing — no team bag over your head.');
   }
   const d = a.deployer;
-  if (d?.priorLaunches == null) fl.unknown.push("dev's launch history");
+  if (d?.viaService) fl.unknown.push("dev's launch history (made with a launch service, so the real dev is hidden)");
+  else if (d?.priorLaunches == null) fl.unknown.push("dev's launch history");
   else if (d.priorLaunches === 0) {
     fl.score += 4;
     fl.good.push("Dev's first coin — not a launch farm.");
@@ -138,11 +144,20 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     else if (prog < 6 && ageHours !== null && ageHours > 0.25) mo.bad.push(`Stalling — ${prog.toFixed(0)}% of the curve after ${fmtAge(ageHours)}.`);
   }
   const people = act?.organicBuyers1h ?? null;
-  if (people === null) mo.unknown.push('real buyers');
-  else {
+  const net = act?.netBuyers1h ?? null;
+  if (people === null) {
+    // Bots can't be told apart yet (first hour or so): count wallets that
+    // bought and did NOT sell. Worth less than verified people.
+    mo.unknown.push('real buyers (bots excluded)');
+    if (net !== null) {
+      mo.score += net >= 100 ? 8 : net >= 40 ? 6 : net >= 15 ? 4 : net >= 5 ? 1 : 0;
+      if (net >= 40) mo.good.push(`${net.toLocaleString('en-US')} more wallets buying than selling this hour.`);
+      else if (net < 5 && ageHours !== null && ageHours > 0.08) mo.bad.push('Almost nobody is buying and holding it.');
+    }
+  } else {
     mo.score += people >= 25 ? 10 : people >= 12 ? 8 : people >= 5 ? 5 : people >= 2 ? 2 : 0;
     if (people >= 12) mo.good.push(`${people} real people (not bots) bought in the last hour.`);
-    else if (people === 0) mo.bad.push('No real buyers in the last hour — only bots.');
+    else if (people === 0) mo.bad.push('No real buyers in the last hour.');
   }
   const pace = holderPace(holders, ageHours, act);
   if (pace === null) mo.unknown.push('holder growth');
@@ -199,7 +214,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   let verdict: EarlyVerdict;
   if (risk.insufficientData) verdict = 'NO_DATA';
   else if (dq.length > 0) verdict = 'REJECT';
-  else if (score >= t.strongScore && coreVerified) verdict = 'STRONG';
+  else if (score >= t.strongScore && coreVerified && !farmer) verdict = 'STRONG';
   else if (score >= t.promisingScore) verdict = 'PROMISING';
   else verdict = 'WEAK';
 
@@ -210,7 +225,8 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     pillars,
     disqualifiers: dq,
     hardBreak: dq.length > 0 && !softOnly,
-    strengths: pillars.flatMap((p) => p.good),
+    // Evidence of people first — it's what the one-line summary shows.
+    strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
     concerns: pillars.flatMap((p) => p.bad),
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,

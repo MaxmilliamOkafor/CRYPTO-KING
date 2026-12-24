@@ -417,6 +417,7 @@ const STYLES = `
   .sort-toggle { color: #7aa2ff; font-size: 10.5px; padding: 1px 6px; border: 1px solid #2c303a; border-radius: 6px; }
   .sort-toggle:hover { border-color: #7aa2ff; }
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
+  .divider { margin: 8px 2px 4px; padding-top: 6px; border-top: 1px dashed #333a48; color: #8b93a3; font-size: 10.5px; }
   .hold { color: #9fb0c8; font-size: 10px; font-weight: 600; }
   .price { color: #6fd08c; font-size: 10px; font-weight: 700; }
   .new-flash { background: #2f6df6; color: #fff; font-size: 8.5px; font-weight: 800; padding: 1px 4px; border-radius: 4px; letter-spacing: .04em; animation: newpulse 1s ease-in-out infinite; }
@@ -511,7 +512,7 @@ function renderHome(): void {
 
     <div class="pane" data-pane="picks">
       <div class="scan-head"><span class="live-dot"></span><span class="t">Top picks right now — best first</span></div>
-      <div class="grade-legend">The short list: launches, young coins (1–21 days) and coins you're tracking, <b>merged and ranked</b>. Only coins that currently <b>pass their checks</b> appear. ✓ = full background check done · 🌱 = launch score only (click to run the full check). Worth researching — never a buy signal.</div>
+      <div class="grade-legend">The short list: launches, young coins (6 hours – 21 days) and coins you're tracking, <b>merged and ranked</b>. Only coins that currently <b>pass their checks</b> appear. ✓ = full background check done · 🌱 = launch score only (click to run the full check). Worth researching — never a buy signal.</div>
       <div class="picks-status">Scanning…</div>
       <div class="picks-box"></div>
     </div>
@@ -536,7 +537,7 @@ function renderHome(): void {
     <div class="pane" data-pane="holds">
     <div class="scan-section gems-section">
       <div class="scan-head"><span class="t">🌱 Gem tracker — spotted at launch, followed while you hold</span></div>
-      <div class="grade-legend">New launches with the strongest early evidence (fair launch, socials, fast curve, many buyers) are spotted <b>while the cap is still low</b>, then re-checked for you: alerts on milestones and the moment the thesis breaks. Most still fail — use small, equal sizes.</div>
+      <div class="grade-legend">New launches with the strongest early evidence (fair launch, socials, real buyers, clean dev) are spotted <b>while the cap is still low</b>, then re-checked for you: alerts on milestones and the moment the thesis breaks. Most still fail — use small, equal sizes.</div>
       <div class="gem-portfolio"></div>
       <div class="gems-box"><div class="scan-empty">Watching the live feed for strong launches…</div></div>
     </div>
@@ -549,10 +550,10 @@ function renderHome(): void {
     <div class="pane" data-pane="radar">
     <div class="scan-section radar-section">
       <div class="scan-head">
-        <span class="t">🏔 Young-gem radar — 1–21 days old, under $5M, best first</span>
+        <span class="t">🏔 Young-gem radar — 6 hours – 21 days old, under $5M, best first</span>
         <button class="rescan radar-run" title="Run a scan tick now">↻ Scan now</button>
       </div>
-      <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): every new pool on Solana is captured, revisited once it survives a day, quick-screened, and the best are deep-checked. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) — higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
+      <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): coins gaining real traction, plus every launch that survives its first hours, are screened and the best get the full check. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) — higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
       <div class="radar-status">Loading radar…</div>
       <div class="radar-box"></div>
     </div>
@@ -940,7 +941,7 @@ async function pollLiveFeed(): Promise<void> {
       const passing = liveRows.filter((r) => !r.insufficientData && passesSafeFilter(r)).length;
       const gems = liveRows.filter(isGem).length;
       setLiveStatus(
-        `🔴 live · ${res.launchesSeen.toLocaleString('en-US')} launches seen · watching ${res.watching} still alive · ✅ ${passing} pass${liveSafeOnly ? ' (shown below)' : ''}` +
+        `🔴 live · ${res.launchesSeen.toLocaleString('en-US')} launches seen · watching ${res.watching} still alive · ✅ ${passing} pass right now` +
           (gems > 0 ? ` · 💎 ${gems} gem${gems > 1 ? 's' : ''}` : ''),
       );
     }
@@ -988,6 +989,11 @@ function setLiveStatus(text: string): void {
 /** The one definition of "not obviously bad" — same direction as the grade
  *  (higher = better), so the "hide risky" toggle and the ⚠ counter can never
  *  disagree with the % shown on the row. A null grade is NOT treated as safe. */
+/** Runners-up shown under the passing coins: how many rows in total, and the
+ *  lowest score worth showing. */
+const RUNNERS_UP_MAX = 15;
+const RUNNER_UP_MIN = 25;
+
 function passesSafeFilter(r: FeedRow): boolean {
   if (r.liveState === 'DEAD' || r.liveState === 'DUMPING') return false;
   // Not fully scanned → judge by the launch score, not an audit grade that
@@ -1015,7 +1021,6 @@ function updateLiveList(): void {
   if (!list) return;
 
   let rows = [...liveRows];
-  if (liveSafeOnly) rows = rows.filter((r) => !r.insufficientData && passesSafeFilter(r));
   // "Low caps only" keeps 💎 gem-grade coins visible even above the cap —
   // a strong candidate shouldn't vanish just because it already grew.
   if (liveLowCapOnly) {
@@ -1032,17 +1037,29 @@ function updateLiveList(): void {
   // dumps sink below live coins regardless of how good their structure looks.
   rows.sort((a, b) => stateRank(a.liveState) - stateRank(b.liveState));
 
-  if (rows.length === 0) {
+  // "Best only": coins that pass, then the closest runners-up under a divider
+  // — clearly separate, so a thin moment isn't an empty panel.
+  let runnersUp: FeedRow[] = [];
+  if (liveSafeOnly) {
+    const pass = rows.filter((r) => !r.insufficientData && passesSafeFilter(r));
+    const ok = new Set(pass);
+    runnersUp = rows
+      .filter((r) => !ok.has(r) && !r.insufficientData && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN)
+      .sort((a, b) => (rowScore(b).value ?? 0) - (rowScore(a).value ?? 0))
+      .slice(0, Math.max(0, RUNNERS_UP_MAX - pass.length));
+    rows = pass;
+  }
+
+  if (rows.length === 0 && runnersUp.length === 0) {
     list.innerHTML = `<div class="scan-empty">${
-      liveSafeOnly || liveLowCapOnly
-        ? 'Nothing passes right now — most launches don\u2019t. New coins are scanned every few seconds; untick "best only" to see everything.'
-        : 'Waiting for the first live results…'
+      liveRows.length === 0
+        ? 'Waiting for the first live results…'
+        : 'Nothing worth showing right now — most launches fail within minutes. New ones are measured every few seconds; untick "best only" to see everything.'
     }</div>`;
     return;
   }
 
-  list.innerHTML = rows
-    .map((r) => {
+  const rowHtml = (r: FeedRow): string => {
       const sc = rowScore(r);
       const label = sc.label;
       const bg = sc.color;
@@ -1066,7 +1083,7 @@ function updateLiveList(): void {
         stateTag ||
         (r.rugVerdict === 'HIGH'
           ? '<span class="rug-tag high">🚩 RUG RISK</span>'
-          : r.rugVerdict === 'POSSIBLE'
+          : r.rugVerdict === 'POSSIBLE' && !r.unverified // on an unscanned coin it's always "possible" — noise
             ? '<span class="rug-tag poss">🚩 possible</span>'
             : '');
       return `
@@ -1086,8 +1103,9 @@ function updateLiveList(): void {
           ${xIconLink(r.twitter, r.symbol, r.address)}
           <button class="copy" data-copy="${esc(r.address)}" title="Copy token address">⧉</button>
         </div>`;
-    })
-    .join('');
+  };
+  const divider = `<div class="divider">${rows.length === 0 ? 'None passes yet. Closest so far' : 'Not there yet'} — still being re-measured</div>`;
+  list.innerHTML = rows.map(rowHtml).join('') + (runnersUp.length ? divider + runnersUp.map(rowHtml).join('') : '');
 
   wireRowHandlers(list);
 }
@@ -1218,7 +1236,7 @@ function refreshRadarBox(force: boolean): void {
     if (shown.length === 0) {
       box.innerHTML = `<div class="scan-empty">${
         res.rows.length === 0
-          ? 'First scan in progress — young coins (1–21 days, under $5M) appear here within a few minutes and keep updating every minute.'
+          ? 'First scan in progress — young coins (6 hours – 21 days, under $5M) appear here within a few minutes and keep updating every minute.'
           : 'Nothing passes right now — most young coins don\u2019t. Scanning continues every minute.'
       }</div>${toggle}`;
     } else {

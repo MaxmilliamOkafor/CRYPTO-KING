@@ -143,6 +143,15 @@ export const GECKO = {
  * Calibrated on 75 live young coins, Dec 2026: median volume/liquidity 10×,
  * top tenth 72×; median 19 real buyers a day, bottom tenth 3.
  */
+/**
+ * A "dev" wallet with this many launches is a launch SERVICE many people
+ * share (one had 197,523), not a person. Measured Dec 2026 on 425 launches vs
+ * 75 coins with traction: such wallets made 11% of launches but 17% of the
+ * coins that got somewhere — so they say nothing bad about a coin. Wallets
+ * with 5–999 launches did the opposite (42% of launches, 22% of traction).
+ */
+export const LAUNCH_SERVICE_MIN = 1000;
+
 export const ACTIVITY = {
   churnVolLiq: 20,
   extremeVolLiq: 150,
@@ -219,6 +228,8 @@ export const EARLY_GEM = {
   /** Coins re-checked per tick (keeps the shared RPC budget sane). */
   checksPerTick: 6,
   /** Disqualifiers at launch. */
+  /** Below this many holders, how the supply is spread says nothing yet. */
+  minHoldersForSpread: 25,
   maxInsiderPct: 20, // supply held by wallets RugCheck's funding graph flags as insiders
   maxDevPct: 5,
   maxLargestWalletPct: 8,
@@ -505,7 +516,7 @@ export const LIMITS = {
   microMcapEur: 50_000,
   youngAgeMinutes: 30,
   smartMoneyStrongWallets: 3,
-  serialMinLaunches: 10, // serial-deployer factor needs at least this many prior coins…
+  serialMinLaunches: 20, // serial-deployer factor needs at least this many prior coins…
   serialDeadRatio: 0.9, // …with at least this share dead/abandoned
   earlyWhalePct: 5, // % of TOTAL supply in one non-curve wallet while still on the curve
   earlyTop10Pct: 32, // % of TOTAL supply in top-10 non-curve wallets while on the curve
@@ -699,6 +710,10 @@ export const GEM_CRITERIA = {
   requireLpSecured: true,
   /** No single non-LP wallet may hold more than this % of supply. */
   maxLargestWalletPct: 10,
+  /** A clean audit isn't enough: people have to actually want it. */
+  minHolders: 250,
+  minRealBuyers24h: 10,
+  minLiquidityUsd: 7_500,
   /** Risk score must be at or below LIVE_FEED.notifyMaxScore, quality at or above LIVE_FEED.gemMinQuality. */
 } as const;
 

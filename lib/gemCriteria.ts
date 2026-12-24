@@ -80,6 +80,16 @@ export function gemBackgroundCheck(a: TokenAnalysis, risk: RiskResult, quality: 
   const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
   if (flow.verdict === 'fake') blockers.push(flow.note as string);
 
+  // Demand: a clean coin nobody wants is not a gem. Unknown blocks too.
+  const people = a.activity?.organicBuyers24h ?? null;
+  if (people === null) blockers.push('Real buyers (bots excluded) not known yet.');
+  else if (people < GEM_CRITERIA.minRealBuyers24h) blockers.push(`Only ${people} real buyer${people === 1 ? '' : 's'} in 24h (needs ${GEM_CRITERIA.minRealBuyers24h}+).`);
+  const holders = a.holders?.holderCount ?? null;
+  if (holders === null) blockers.push('Holder count not known yet.');
+  else if (holders < GEM_CRITERIA.minHolders) blockers.push(`Only ${holders} holders (needs ${GEM_CRITERIA.minHolders}+).`);
+  const liquidity = a.market?.liquidityEur ?? null;
+  if (liquidity !== null && liquidity < GEM_CRITERIA.minLiquidityUsd) blockers.push(`Only $${Math.round(liquidity / 100) / 10}k liquidity — hard to sell without crashing the price.`);
+
   // Dev-dump window: on the bonding curve, insiders can sell any second.
   if (GEM_CRITERIA.requireGraduated && a.launch?.bondingCurveComplete === false) {
     blockers.push('Still on the bonding curve — dev/insiders can dump at any moment.');
@@ -120,7 +130,9 @@ export function gemBackgroundCheck(a: TokenAnalysis, risk: RiskResult, quality: 
   }
 
   // Creator history must have been checked (serial-launcher screen).
-  if (a.deployer === null || (a.deployer.priorLaunches === null && a.launch != null)) {
+  if (a.deployer?.viaService) {
+    blockers.push('Made with a shared launch service — the real dev\'s history can\'t be checked.');
+  } else if (a.deployer === null || (a.deployer.priorLaunches === null && a.launch != null)) {
     blockers.push("Creator's launch history not checked yet.");
   }
 

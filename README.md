@@ -30,15 +30,16 @@ Coins listed on the page itself also get a small score chip next to their name.
 
 Open a coin and press **👁 Watch** or **💼 I bought this** (type the market cap you bought at; an amount is optional). Strong launches are added by themselves. Up to 30 coins.
 
-| Label | When it appears |
-|---|---|
-| 🔴 **Exit warning** | The dev sells · money leaves the pool · holders drop 8%+ in about 12 minutes · down 50% from the last hour's high · down 35% on what you paid · a 1.8×+ gain falls 40% from its peak · the pool is empty |
-| 🟠 **Careful** | Down 20% in 5 minutes, or far more selling than buying |
-| 💰 **Profit zone** | 2×, 3×, 5×, 10×… what you paid, with how much to sell to get your money back |
-| 🔵 **Dip holding** | Down 20%+, the low held for 3 minutes, holders stayed, buyers are back |
-| 🟢 **Entry zone** | Passes its background check, holders still growing, buyers ahead, not in a spike |
+| Label | When it appears | Pops up? |
+|---|---|---|
+| 🔴 **Rugged: pool empty** | The pool is empty, on two readings in a row | Yes |
+| 🎯 **Your limit hit** | Down 35% on what you paid, or a 1.8×+ gain has fallen 40% from its best since you bought | Yes |
+| 🟠 **Heads up** | The dev sold · money left the pool · holders dropped 8%+ in about 12 minutes | Dev and pool only |
+| 💰 **Profit target** | 2×, 3×, 5×, 10×… what you paid, with how much to sell to get your money back | Yes |
+| 🔵 **Dip holding · untested** | Down 20%+, the low held for 3 minutes, holders stayed, buyers are back | No |
+| 🟢 **Still growing · untested** | Passes its background check, holders growing, buyers ahead, not in a spike | No |
 
-- **These are rules, not predictions.** Danger is always decided first. Entry and dip labels only appear on coins that pass their check, after 9 minutes of watching.
+- **These say what happened, not what comes next.** What is really known about each one is under [Do the alerts work?](#do-the-alerts-work)
 - **Every alert is logged and marked** against the price 15 minutes, 1 hour, 6 hours and a day later, so you can see on the board whether they have been right.
 - **How live:** the price is *asked for* every second. The free sources update it every few seconds to half a minute, and holders and the dev's coins about every 5 seconds. With the panel closed, coins are checked once a minute.
 - **Your entries stay in your browser.** Nothing is read from a wallet.
@@ -67,6 +68,20 @@ Open a coin and press **👁 Watch** or **💼 I bought this** (type the market 
 - **Bonding curve:** progress is right to about 0.2 points (typical), including the many new curves priced in USDC, ZEC, WBTC or stock tokens instead of SOL.
 - **Graduated:** 46 of 46 were recognised, and all 46 PumpSwap pools had their liquidity burned.
 - **Mayhem mode:** 31 of 31 recognised.
+
+### Do the alerts work?
+
+Tested on 24 December 2026, each compared with ordinary moments of similar coins. An alert only counts as working if the difference is bigger than chance.
+
+| Alert | What the test showed | Result |
+|---|---|---|
+| Pool empty | 31 of 31 coins stayed dead | **Kept** |
+| Dev sold | 42 cases: 40% then halved within minutes, and so did 40% of coins whose dev had not sold | Kept as a fact, no longer called an exit warning |
+| Fast drop / heavy selling ("Careful") | 11 alerts in a 15-minute live run on 24 coins: 5 were higher afterwards, 5 lower, 1 not measured | **Removed**, now plain text |
+| Down 50% from its high | No sign that it falls further than usual; few examples | **Removed** |
+| Your stop, trailing profit and target | They follow your own price, so there is nothing to predict | Kept, labelled as your limits |
+| Money leaving the pool, holders leaving | Too few examples | Kept as facts |
+| Dip holding, still growing | Too few examples | Marked **untested**, never pop up |
 
 ### Backtest
 

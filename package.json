@@ -1,6 +1,6 @@
 {
   "name": "crypto-king",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "private": true,
   "type": "module",
   "description": "CRYPTO-KING \u2014 read-only Solana meme-coin risk scanner Chrome extension (MV3) overlaying GMGN.AI. Risk information only; not financial advice.",

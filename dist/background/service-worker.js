@@ -3748,10 +3748,12 @@ async function analyzeToken(address, force, rawGmgn, lite = false) {
   if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS && (!cached.lite || lite)) {
     return { ok: true, analysis: cached.analysis, risk: cached.risk, quality: cached.quality, mock: MOCK_MODE };
   }
-  const pending = inFlight.get(address);
+  const liteKey = `${address}:lite`;
+  const pending = inFlight.get(address) ?? (lite ? inFlight.get(liteKey) : void 0);
   if (pending) return pending;
-  const job = doAnalyze(address, rawGmgn, lite, force).finally(() => inFlight.delete(address));
-  inFlight.set(address, job);
+  const key = lite ? liteKey : address;
+  const job = doAnalyze(address, rawGmgn, lite, force).finally(() => inFlight.delete(key));
+  inFlight.set(key, job);
   return job;
 }
 async function doAnalyze(address, rawGmgn, lite = false, force = false) {
@@ -3764,7 +3766,8 @@ async function doAnalyze(address, rawGmgn, lite = false, force = false) {
       const j = await jupBatched(address);
       if (j) {
         const entry = liteEntry(j);
-        cache2.set(address, entry);
+        const have = cache2.get(address);
+        if (!have || have.lite || Date.now() - have.at >= CACHE_TTL_MS) cache2.set(address, entry);
         return { ok: true, analysis: entry.analysis, risk: entry.risk, quality: entry.quality, mock: false };
       }
     }

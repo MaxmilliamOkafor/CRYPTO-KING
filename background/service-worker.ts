@@ -459,11 +459,15 @@ async function analyzeToken(address: string, force: boolean, rawGmgn?: unknown, 
     return { ok: true, analysis: cached.analysis, risk: cached.risk, quality: cached.quality, mock: MOCK_MODE };
   }
 
-  const pending = inFlight.get(address);
+  // Join a scan already running — but never hand a light result to someone who
+  // asked for the full check (clicking a chip while it was still loading).
+  const liteKey = `${address}:lite`;
+  const pending = inFlight.get(address) ?? (lite ? inFlight.get(liteKey) : undefined);
   if (pending) return pending;
 
-  const job = doAnalyze(address, rawGmgn, lite, force).finally(() => inFlight.delete(address));
-  inFlight.set(address, job);
+  const key = lite ? liteKey : address;
+  const job = doAnalyze(address, rawGmgn, lite, force).finally(() => inFlight.delete(key));
+  inFlight.set(key, job);
   return job;
 }
 
@@ -479,7 +483,9 @@ async function doAnalyze(address: string, rawGmgn?: unknown, lite = false, force
       const j = await jupBatched(address);
       if (j) {
         const entry = liteEntry(j);
-        cache.set(address, entry);
+        // Never downgrade: a full check may have finished while this ran.
+        const have = cache.get(address);
+        if (!have || have.lite || Date.now() - have.at >= CACHE_TTL_MS) cache.set(address, entry);
         return { ok: true, analysis: entry.analysis, risk: entry.risk, quality: entry.quality, mock: false };
       }
       // Not indexed by Jupiter → fall through to the full scan.

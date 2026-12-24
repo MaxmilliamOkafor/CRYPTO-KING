@@ -1706,7 +1706,8 @@ function pumpInlineQueue(): void {
                 grade: computeKingGrade(res.analysis, res.risk, res.quality).grade,
                 rugVerdict: assessRugPotential(res.analysis, res.risk).verdict,
                 insufficient: res.risk.insufficientData,
-                unverified: res.analysis.holders === null || res.analysis.market?.lpStatus === 'unknown',
+                // Same rule as the feed: only a full check knows the largest wallet.
+                unverified: res.analysis.holders?.largestNonLpWalletPct == null || res.analysis.market === null,
                 early: launchScore(res.analysis, res.risk),
               }
             : { score: 0, signal: 'NEUTRAL', topReason: null, quality: null, grade: null, rugVerdict: 'UNVERIFIED', insufficient: true, unverified: true, early: null },

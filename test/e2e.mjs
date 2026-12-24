@@ -31,6 +31,12 @@ await ctx.route('https://gmgn.ai/**', (r) => {
   if (/\/api\/|\/defi\//.test(u)) return r.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   return r.fulfill({ contentType: 'text/html', body: '<html><body><h1>fake gmgn token page</h1></body></html>' });
 });
+// List pages as each site builds them: links to mints on gmgn and pump.fun, links to POOLS on DEXTools.
+const COINS = { SURV: ['DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', '8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj'], GEM2: ['YoungGem2111111111111111111111111111111111', 'YoungGemPoo11111111111111111111111111111'] };
+const listPage = (href) => `<html><body>${Object.entries(COINS).map(([s, c]) => `<div><a href="${href(c)}">${s}</a></div>`).join('')}</body></html>`;
+await ctx.route('https://gmgn.ai/list-test*', (r) => r.fulfill({ contentType: 'text/html', body: listPage((c) => `/sol/token/${c[0]}`) }));
+await ctx.route('https://pump.fun/**', (r) => r.fulfill({ contentType: 'text/html', body: listPage((c) => `/coin/${c[0]}`) }));
+await ctx.route('https://www.dextools.io/**', (r) => r.fulfill({ contentType: 'text/html', body: listPage((c) => `/app/en/solana/pair-explorer/${c[1]}`) }));
 const sw = ctx.serviceWorkers()[0] ?? await ctx.waitForEvent('serviceworker');
 sw.on('console', (m) => { if (m.type() === 'error') errors.push('SW: ' + m.text()); });
 
@@ -136,6 +142,10 @@ await sw.evaluate((WALLETS) => {
       if (u.pathname.startsWith('/latest/dex/tokens/')) {
         const ps = decodeURIComponent(u.pathname.split('/').pop()).split(',').map((m) => pairs()[m]).filter(Boolean);
         return [200, { schemaVersion: '1.0.0', pairs: ps.length ? ps : null }];
+      }
+      if (u.pathname.startsWith('/latest/dex/pairs/solana/')) {
+        const pools = u.pathname.split('/').pop().split(',');
+        return [200, { pairs: Object.values(pairs()).filter((p) => pools.includes(p.pairAddress)) }];
       }
       return [200, u.pathname.startsWith('/token-') ? [] : { pairs: null }];
     }
@@ -274,6 +284,25 @@ let cardTxt = '';
 for (let i = 0; i < 40; i++) { await page.waitForTimeout(1000); cardTxt = await shadowText(); if (/Max size: \$/.test(cardTxt)) break; }
 console.log('card risk plan:', (cardTxt.match(/Max size:[^|]*(\|[^|]*){0,3}/) ?? ['(missing)'])[0].replace(/\s*\|\s*/g, ' | ').slice(0, 260));
 
+// ── 6. Score chips next to coins on all three sites, cheaply ─────────────────
+const chips = {};
+for (const [site, url] of [['gmgn.ai', 'https://gmgn.ai/list-test'], ['pump.fun', 'https://pump.fun/board'], ['dextools.io', 'https://www.dextools.io/app/en/solana/live-new-pairs']]) {
+  const t = await ctx.newPage();
+  t.on('pageerror', (e) => errors.push(`${site}: ${e.message}`));
+  const before = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('rugcheck')).length);
+  await t.goto(url);
+  for (let i = 0; i < 24; i++) { await t.waitForTimeout(500); chips[site] = await t.evaluate(() => [...document.querySelectorAll('[data-ck-badge]')].map((b) => b.textContent.trim())); if (chips[site].filter((c) => /\d/.test(c)).length >= 2) break; }
+  chips[site + ' full scans'] = (await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('rugcheck')).length)) - before;
+  await t.close();
+}
+console.log('\n=== CHIPS ON EACH SITE ===', JSON.stringify(chips));
+// Click a coin while its light scan is still loading → must get the FULL check.
+const YNG = 'YoungCoin111111111111111111111111111111111';
+const [, clicked] = await pop.evaluate((m) => Promise.all([
+  chrome.runtime.sendMessage({ type: 'ANALYZE_TOKEN', address: m, lite: true }),
+  chrome.runtime.sendMessage({ type: 'ANALYZE_TOKEN', address: m }),
+]), YNG);
+
 // Optional screenshots of the real panel: CK_SHOTS=<dir> npm run test:e2e
 if (process.env.CK_SHOTS) {
   const dir = process.env.CK_SHOTS;
@@ -329,6 +358,12 @@ check(/LONG-HOLD CANDIDATE/.test(txt) && /Staying Power ·/.test(txt), 'card sho
 check(an.analysis.market.lpStatus === 'burned', 'graduated pump.fun coin → LP burned');
 check(Math.abs(an.analysis.holders.largestNonLpWalletPct - 1.8) < 0.01, 'the pool vault (30%) is NOT counted as a whale');
 check(an.analysis.market.sellSimulation?.ok === true, 'Jupiter sell quote fills the sell check');
+check(clicked.ok && clicked.analysis.holders?.largestNonLpWalletPct != null, 'clicking a coin mid-scan still gives the full check');
+for (const site of ['gmgn.ai', 'pump.fun', 'dextools.io']) {
+  check(chips[site].every((c) => /👑 (9\d|100)%|🌱 [5-9]\d%/.test(c)), `${site}: unchecked coins show their launch score, not a capped grade`);
+  check(chips[site].filter((c) => /\d/.test(c)).length === 2, `${site}: both listed coins get a score chip`);
+  check(chips[site + ' full scans'] === 0, `${site}: chips are cheap (no full scan per coin)`);
+}
 const syms = radar.ok ? radar.rows.map((r) => r.symbol) : [];
 check(!syms.includes('STONK'), 'radar EXCLUDES the 54-day, $167M coin that already ran (the screenshot complaint)');
 check(!syms.includes('WASH') && !syms.includes('YNG'), 'radar screens out the bot-traded and hours-old coins');

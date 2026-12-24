@@ -511,8 +511,8 @@ function renderHome(): void {
     </div>
 
     <div class="pane" data-pane="picks">
-      <div class="scan-head"><span class="live-dot"></span><span class="t">Top picks right now — best first</span></div>
-      <div class="grade-legend">The short list: launches, young coins (6 hours – 21 days) and coins you're tracking, <b>merged and ranked</b>. Only coins that currently <b>pass their checks</b> appear. ✓ = full background check done · 🌱 = launch score only (click to run the full check). Worth researching — never a buy signal.</div>
+      <div class="scan-head"><span class="live-dot"></span><span class="t">Top picks right now — early low caps first</span></div>
+      <div class="grade-legend">The short list: launches, young coins (1 hour – 21 days) and coins you're tracking, <b>merged and ranked</b>. Only coins that currently <b>pass their checks</b> appear. ✓ = full background check done · 🌱 = launch score only (click to run the full check). Worth researching — never a buy signal.</div>
       <div class="picks-status">Scanning…</div>
       <div class="picks-box"></div>
     </div>
@@ -550,7 +550,7 @@ function renderHome(): void {
     <div class="pane" data-pane="radar">
     <div class="scan-section radar-section">
       <div class="scan-head">
-        <span class="t">🏔 Young-gem radar — 6 hours – 21 days old, under $5M, best first</span>
+        <span class="t">🏔 Young-gem radar — 1 hour – 21 days old, under $5M, best first</span>
         <button class="rescan radar-run" title="Run a scan tick now">↻ Scan now</button>
       </div>
       <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): coins gaining real traction, plus every launch that survives its first hours, are screened and the best get the full check. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) — higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
@@ -1157,8 +1157,15 @@ function refreshPicksBox(): void {
       box.innerHTML = `<div class="scan-empty">Nothing passes right now. That's normal — about 95% of coins don't. Scanning continues every minute, even with this panel closed; picks appear here (and as desktop alerts) the moment one passes.</div>`;
       return;
     }
+    const low = res.picks.filter((p) => p.lowCap).length;
+    const section = (i: number) =>
+      i === 0 && low > 0
+        ? `<div class="divider">🌱 Early low caps — under $100k, under a day old (${low}). Most risk, most room.</div>`
+        : i === low
+          ? `<div class="divider">${low > 0 ? '' : 'No early low cap passes right now. '}Further along — more proven, less room</div>`
+          : '';
     box.innerHTML = res.picks
-      .map((p) => {
+      .map((p, i) => {
         const gc = gradeColors(p.score);
         const v = p.verdict;
         const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v as keyof typeof LONG_HOLD_TIER_META] : EARLY_VERDICT_META[v as keyof typeof EARLY_VERDICT_META];
@@ -1171,7 +1178,7 @@ function refreshPicksBox(): void {
         ]
           .filter(Boolean)
           .join(' · ');
-        return `
+        return section(i) + `
           <div class="scan-item${p.tier === 1 ? ' gem' : ''}" data-addr="${esc(p.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? '—' : `${p.score}%`}</span>
             <span class="si-main">
@@ -1236,7 +1243,7 @@ function refreshRadarBox(force: boolean): void {
     if (shown.length === 0) {
       box.innerHTML = `<div class="scan-empty">${
         res.rows.length === 0
-          ? 'First scan in progress — young coins (6 hours – 21 days, under $5M) appear here within a few minutes and keep updating every minute.'
+          ? 'First scan in progress — young coins (1 hour – 21 days, under $5M) appear here within a few minutes and keep updating every minute.'
           : 'Nothing passes right now — most young coins don\u2019t. Scanning continues every minute.'
       }</div>${toggle}`;
     } else {

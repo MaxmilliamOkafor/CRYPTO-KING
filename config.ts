@@ -162,7 +162,20 @@ export const ACTIVITY = {
 /* ────────────── Launch nursery ─────────────────────────────────────────────
  * Every new launch is watched and re-measured as it ages (lib/nursery.ts).
  */
+/** Traction lists that surface coins only minutes or hours old. */
+export const EARLY_LISTS = ['toptrending/1h', 'toporganicscore/1h', 'toptraded/1h', 'toptrending/5m', 'toptrending/6h', 'toporganicscore/6h'] as const;
+
 export const NURSERY = {
+  /** Read one traction list every N sweeps (N × 10 s) so coins launched before
+   *  the browser opened, or while it slept, are caught up on. */
+  catchUpEverySweeps: 6,
+  /** …and one on each of the first sweeps after a start. */
+  catchUpAtStart: 6,
+  /** Measurements kept per coin, at least this far apart. */
+  historyMax: 24,
+  historyEveryMinutes: 3,
+  /** Coins with this many holders are re-measured twice as often. */
+  hotHolders: 60,
   maxAgeMinutes: 360,
   maxSize: 900,
   /** Re-measured per sweep (99 per request). */
@@ -232,6 +245,12 @@ export const EARLY_GEM = {
   /** Nothing passes before this age: bots buy the first seconds of everything,
    *  and scores were only ever tested from 3 minutes on. */
   minAgeToPassMinutes: 2.5,
+  /** Our own measurements must span this long before they count as a trend. */
+  minTrendMinutes: 9,
+  /** Lost this share of its holders on day one = people are getting out. */
+  maxHolderLossPct: 15,
+  /** Down this much in 24h can still pass, but never as STRONG. */
+  fallingPct: 30,
   /** A coin whose creator opened the pool themselves can't pass this young
    *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
    *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */
@@ -292,12 +311,14 @@ export const LONG_HOLD = {
   /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
    *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
    *  by early conviction, 3+ days by the long-hold screen. */
-  radarMinAgeDays: 0.25, // the nursery covers the first 6 hours
+  radarMinAgeDays: 1 / 24, // from 1 hour: before that nobody can tell bots from people
   /** Watched coins re-screened per tick (99 per request). */
   radarScreenPerTick: 200,
   radarMaxAgeDays: 21,
-  radarMinLiquidityUsd: 7_500,
-  radarMinMcapUsd: 30_000,
+  /** Low on purpose: early gems sit at $12–30k with ~$5k in the pool. (💎 still
+   *  needs $7.5k; below it a sale moves the price too much.) */
+  radarMinLiquidityUsd: 5_000,
+  radarMinMcapUsd: 12_000,
   radarMaxMcapUsd: 5_000_000,
   /** Keep this many coins in the radar list (deep-checked + quick-screened). */
   radarMaxRows: 80,

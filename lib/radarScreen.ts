@@ -52,13 +52,13 @@ export function quickScreen(j: JupToken, ageDays: number | null, t = LONG_HOLD):
   });
   if (liq === null || liq < 2_500 || live.state === 'DEAD') return fail('Dead — liquidity gone or price collapsed.', true);
   if (ageDays === null) return fail('Age unknown.');
-  if (ageDays < t.radarMinAgeDays) return fail('Only hours old — the Launches tab covers it.');
+  if (ageDays < t.radarMinAgeDays) return fail('Under an hour old — the Launches tab covers it.');
   if (ageDays > t.radarMaxAgeDays) return fail(`${Math.floor(ageDays)} days old — past the early window.`);
   if (mcap === null || mcap < t.radarMinMcapUsd) return fail('Market cap too small to trade.');
   if (mcap > t.radarMaxMcapUsd) return fail('Already big — the early run is done.');
   if (liq < t.radarMinLiquidityUsd) return fail('Liquidity too thin.');
   if (liq / mcap < 0.025) return fail('Liquidity under 2.5% of cap — fragile.');
-  if (j.graduated === false) return fail('Still on its bonding curve after hours — stalled.');
+  if (j.graduated === false) return fail('Still on its bonding curve — the Launches tab follows it.');
   if (j.mintAuthorityActive === true || j.freezeAuthorityActive === true) return fail('Mint or freeze authority is live.');
   if (j.suspicious) return fail('Flagged as suspicious by Jupiter.');
   if (j.top10Pct !== null && j.top10Pct > t.maxTop10Pct) return fail(`Top 10 hold ${j.top10Pct.toFixed(0)}%.`);

@@ -60,6 +60,7 @@ await sw.evaluate((WALLETS) => {
   const W = 'WashCoin1111111111111111111111111111111111';
   const Y = 'YoungCoin111111111111111111111111111111111';
   const BIG = 'BigPastCoin1111111111111111111111111111111';
+  const LOW = 'LowCapGem11111111111111111111111111111111';
   const G2 = 'YoungGem2111111111111111111111111111111111';
   const G2P = 'YoungGemPoo11111111111111111111111111111';
   const PDA = '5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1'; // a real off-curve pool authority
@@ -99,6 +100,7 @@ await sw.evaluate((WALLETS) => {
     if (id === S) return sc.graduated
       ? jup(S, 'SEED', { days: 1 / 12, mcap: 250_000, liq: 60_000, vol: 300_000, people: 90, holders: 900, dev: sc.devPct })
       : jup(S, 'SEED', { days: 1 / 12, mcap: 45_000, liq: 12_000, vol: 90_000, people: 80, holders: 460, dev: sc.devPct, curve: true, h1: { holderChange: 40 } });
+    if (id === LOW) return jup(LOW, 'LOWCAP', { days: 0.13, mcap: 26_000, liq: 9_500, vol: 40_000, people: 45, holders: 344, top10: 14 }); // 3h old: launched before the browser opened
     const dud = /^DudCoin([2-9])/.exec(id ?? '');
     if (dud) return jup(id, `DUD${dud[1]}`, { days: 1 / 1440, mcap: 2_400, liq: 900, vol: 60, people: 0, holders: 3, curve: true, socials: false, launches: 200 });
     return null;
@@ -135,7 +137,7 @@ await sw.evaluate((WALLETS) => {
       if (u.host === 'lite-api.jup.ag' && sc.jupDown) return [503, {}]; // retired host → the other one must take over
       if (u.pathname === '/tokens/v2/recent') return [200, RECENT.map(token)];
       if (u.pathname === '/tokens/v2/search') return [200, (u.searchParams.get('query') ?? '').split(',').map(token).filter(Boolean)];
-      if (/^\/tokens\/v2\/(toptrending|toporganicscore|toptraded)\/(1h|6h|24h)$/.test(u.pathname)) return [200, [M, W, Y, BIG, G2].map(token)];
+      if (/^\/tokens\/v2\/(toptrending|toporganicscore|toptraded)\/(5m|1h|6h|24h)$/.test(u.pathname)) return [200, [M, W, Y, BIG, G2, LOW].map(token)];
       if (u.pathname === '/swap/v1/quote' && u.searchParams.get('inputMint') === S) return [400, { error: 'No routes found', errorCode: 'NO_ROUTES_FOUND' }];
       if (u.pathname === '/swap/v1/quote') return [200, { outAmount: '999000', priceImpactPct: '0.0031', routePlan: [{ swapInfo: {} }] }];
       return [404, {}];
@@ -386,7 +388,8 @@ for (const site of ['gmgn.ai', 'pump.fun', 'dextools.io']) {
 }
 const syms = radar.ok ? radar.rows.map((r) => r.symbol) : [];
 check(!syms.includes('STONK'), 'radar EXCLUDES the 54-day, $167M coin that already ran (the screenshot complaint)');
-check(!syms.includes('WASH') && !syms.includes('YNG'), 'radar screens out the bot-traded and hours-old coins');
+check(!syms.includes('WASH'), 'radar screens out the bot-traded coin');
+check(syms.includes('LOWCAP'), 'radar covers hours-old low caps too');
 check(syms.includes('GEM2'), 'radar FINDS the 2-day-old $600k coin from the traction lists');
 check(radar.ok && radar.rows.find((r) => r.symbol === 'GEM2')?.passed === true, 'the young socialised coin passes its deep check');
 check(radar.ok && radar.watching >= 2, 'captured coins persist in the watch list (no lost writes)');
@@ -408,8 +411,11 @@ check(an.analysis.mint?.mintAuthorityActive === false && an.analysis.mint?.trans
 check(health0.length > 0 && health0.every((r) => r.status === 'ok' || r.status === 'idle') && health0.every((r) => !r.note), 'health strip is all green, with no scare notes, when everything works');
 check(hits.some((h) => h.startsWith('400 ') && h.includes('/quote')) && feedAgain.ok && feedAgain.feed.length > 0, '"no sell route" answers do not count as an outage');
 check(health.find((r) => r.id === 'launches')?.status === 'ok', 'launch source stays green through the host failover');
-check(feedRes.ok && feedRes.launchesSeen === 9 && feedRes.feed.length === 9 && [...feedRes.feed].filter((r) => (r.early?.score ?? 0) >= 40 && r.early.verdict !== 'REJECT').length === 1, 'every launch is watched, and only the good one stands out');
-check(picks.ok && picks.picks[0]?.symbol === 'SURV' && picks.picks.some((p) => p.symbol === 'GEM2') && !picks.picks.some((p) => ['STONK', 'WASH', 'SEED'].includes(p.symbol)), 'Top Picks: best first, passing coins only (dropped seed excluded)');
+const feedGood = (feedRes.feed ?? []).filter((r) => (r.early?.score ?? 0) >= 40 && r.early.verdict !== 'REJECT').map((r) => r.symbol).sort();
+check(feedRes.ok && feedRes.launchesSeen === 9 && feedRes.feed.filter((r) => /^(SEED|DUD)/.test(r.symbol)).length === 9 && !feedGood.some((x) => x.startsWith('DUD')) && feedGood.includes('SEED'), `every launch is watched, and only good ones stand out (${feedGood})`);
+check(feedGood.includes('LOWCAP'), 'a 3-hour-old coin launched before the browser opened is caught up on');
+check(picks.ok && picks.picks[0]?.symbol === 'LOWCAP' && picks.picks[0].lowCap, 'the early low cap leads Top Picks');
+check(picks.ok && picks.picks.find((p) => !p.lowCap)?.symbol === 'SURV' && picks.picks.some((p) => p.symbol === 'GEM2') && !picks.picks.some((p) => ['STONK', 'WASH', 'SEED'].includes(p.symbol)), 'Top Picks: best first, passing coins only (dropped seed excluded)');
 check(/Max size: \$30/.test(cardTxt), 'risk plan: $1,000 bankroll × 2% × 1.5 (long-hold candidate) = $30 max');
 check(seedRow && seedRow.early && seedRow.early.score > 0 && seedRow.early.verdict !== 'REJECT', 'feed shows a real 🌱 launch score for an unverified launch (not a capped 50%)');
 check(dropped && ['graduated', 'x2', 'x5', 'dropped'].every((k) => dropped.fired.includes(k)) && dropped.events.some((e) => /Spotted at \$45k/.test(e.text)), 'full alert trail: spotted → graduated → 2× → 5× → thesis broken');

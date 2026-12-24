@@ -39,6 +39,53 @@ var ACTIVITY = {
   fakeMaxPeople: 4,
   realMinPeople: 15
 };
+var LONG_HOLD = {
+  enabled: true,
+  /** Younger than this = inside the rug/abandon window — can't judge durability. */
+  minAgeDays: 3,
+  /** Above this market cap the coin is already "discovered" — tier LATE. */
+  lateMcapUsd: 25e7,
+  /** "Still early" strength shown below this cap. */
+  earlyMcapUsd: 1e7,
+  /** Score thresholds for tiers. */
+  candidateScore: 70,
+  watchScore: 50,
+  /** Hard disqualifiers (any one → NOT A HOLD). */
+  maxLargestWalletPct: 8,
+  maxDevPct: 5,
+  maxTop10Pct: 38,
+  /** Close below this share of the all-time high WITH lower lows = death spiral. */
+  deathSpiralAthShare: 0.1,
+  /** Radar sweep: how often, and how many candidates get a full deep check
+   *  (full scan + price history + holders) per sweep. Everything else gets a
+   *  cheap quick screen (DexScreener, 30 coins per request). */
+  radarEveryMinutes: 1,
+  // CONSTANT: a tick every minute, panel open or not
+  radarDeepChecksPerSweep: 4,
+  // ×60/h = 240 deep checks/hour within free API limits
+  /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
+   *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
+   *  by early conviction, 3+ days by the long-hold screen. */
+  radarMinAgeDays: 1 / 24,
+  // from 1 hour: before that nobody can tell bots from people
+  /** Watched coins re-screened per tick (99 per request). */
+  radarScreenPerTick: 200,
+  radarMaxAgeDays: 21,
+  /** Low on purpose: early gems sit at $12–30k with ~$5k in the pool. (💎 still
+   *  needs $7.5k; below it a sale moves the price too much.) */
+  radarMinLiquidityUsd: 5e3,
+  radarMinMcapUsd: 12e3,
+  radarMaxMcapUsd: 5e6,
+  /** Keep this many coins in the radar list (deep-checked + quick-screened). */
+  radarMaxRows: 80,
+  /** Launches the live feed has seen are remembered (newest N) and revisited
+   *  once they're old enough — the best source of young survivors. */
+  seenLaunchesMax: 4e3,
+  /** Re-assess a radar coin after this long. */
+  reassessHours: 6,
+  /** Outcome checks for the long-hold report card. */
+  ledgerCheckDays: [7, 30]
+};
 var CACHE_TTL_MS = 5 * 6e4;
 var LIMITS = {
   transferFeeHighBps: 1e3,

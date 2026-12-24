@@ -9,7 +9,11 @@
  *
  *   tier 1  deep-checked and top verdict (long-hold CANDIDATE / STRONG early)
  *   tier 2  deep-checked and passing (WATCH / PROMISING)
- *   tier 3  launches with a STRONG launch score (not deep-checked yet)
+ *   tier 3  launches passing on their launch score, 10+ minutes old unless
+ *           STRONG (not deep-checked yet)
+ *
+ * Low caps under a day old come first and have their own places: ranked in one
+ * list, bigger coins with a longer record would always push them out.
  *
  * Never listed: dead or dumping coins, dropped gems, rejected coins, and
  * coins that only passed the radar's quick screen. A pick is "worth
@@ -35,6 +39,8 @@ export interface PickRow {
   headline: string | null;
   /** Tracked coins only: market cap now ÷ when spotted. */
   multiple: number | null;
+  /** Under a day old and under $100k — the early-entry section. */
+  lowCap: boolean;
   /** true = full background check done (tiers 1–2). */
   deepChecked: boolean;
 }
@@ -42,8 +48,17 @@ export interface PickRow {
 const TOP = new Set(['CANDIDATE', 'STRONG']);
 const PASS = new Set(['CANDIDATE', 'STRONG', 'WATCH', 'PROMISING']);
 
-export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[], max = 20): PickRow[] {
-  const out = new Map<string, PickRow>();
+/** "604 holders · 81% of the way to graduating after 14 min." */
+function launchReason(feed: FeedRow[], address: string): string | null {
+  const f = feed.find((r) => r.address === address);
+  if (!f?.early?.headline) return null;
+  return (f.holderCount != null && !/holders/.test(f.early.headline) ? `${f.holderCount.toLocaleString('en-US')} holders · ` : '') + f.early.headline;
+}
+
+export const LOW_CAP = { maxMcapUsd: 100_000, maxAgeHours: 24 };
+
+export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[], max = 20, now = Date.now()): PickRow[] {
+  const out = new Map<string, Omit<PickRow, 'lowCap'>>();
 
   // Radar: deep-checked young coins (1–21 days).
   for (const r of radar) {
@@ -81,34 +96,37 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       verdict: g.verdict,
       stage: g.stage,
       marketCapUsd: g.lastMcap,
-      ageHours: seen?.ageHours ?? null,
+      ageHours: g.bornAt != null ? (now - g.bornAt) / 3_600_000 : (seen?.ageHours ?? null),
       // "Spotted at $X" says nothing about WHY — prefer the reason it passed.
-      headline: event?.startsWith('Spotted') ? (seen?.headline ?? event) : event,
+      headline: event?.startsWith('Spotted') ? (seen?.headline ?? launchReason(feed, g.address) ?? event) : event,
       multiple: g.lastMcap !== null && g.spottedMcap > 0 ? g.lastMcap / g.spottedMcap : null,
       deepChecked: true,
     });
   }
 
-  // Launches: only a STRONG launch score, and only while nothing is wrong.
+  // Launches: passing on what they have shown, and only while nothing is wrong.
   for (const f of feed) {
     if (out.has(f.address)) continue;
     if (f.insufficientData || f.liveState === 'DEAD' || f.liveState === 'DUMPING' || f.rugVerdict === 'HIGH') continue;
-    if (!f.early || f.early.verdict !== 'STRONG') continue;
+    if (!f.early || !(f.early.verdict === 'STRONG' || (f.early.verdict === 'PROMISING' && (f.ageMinutes ?? 0) >= 10))) continue;
     out.set(f.address, {
       address: f.address,
       symbol: f.symbol,
       source: 'launch',
       tier: 3,
       score: f.early.score,
-      verdict: 'STRONG',
+      verdict: f.early.verdict,
       stage: f.ageMinutes !== null && f.ageMinutes >= 4320 ? 'ROOTED' : f.ageMinutes !== null && f.ageMinutes >= 1440 ? 'SPROUT' : 'SEED',
       marketCapUsd: f.marketCapEur,
       ageHours: f.ageMinutes !== null ? f.ageMinutes / 60 : null,
-      headline: f.early.headline,
+      headline: launchReason(feed, f.address),
       multiple: null,
       deepChecked: false,
     });
   }
 
-  return [...out.values()].sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1)).slice(0, max);
+  const ranked = [...out.values()]
+    .map((p): PickRow => ({ ...p, lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours }))
+    .sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1));
+  return [...ranked.filter((p) => p.lowCap).slice(0, max), ...ranked.filter((p) => !p.lowCap).slice(0, max)];
 }

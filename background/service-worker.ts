@@ -24,6 +24,7 @@ import {
   LONG_HOLD,
   MOCK_MODE,
   NURSERY,
+  EARLY_LISTS,
   OUTCOME_LEDGER,
   RECENT_MAX,
   WATCHLIST,
@@ -272,6 +273,7 @@ let nurseryLoading: Promise<Nursery> | null = null;
 let nurserySavedAt = 0;
 /** Launches seen since the worker started — shown in the status line. */
 let launchesSeen = 0;
+let feedSweeps = 0;
 
 function loadNursery(): Promise<Nursery> {
   if (nursery) return Promise.resolve(nursery);
@@ -326,6 +328,12 @@ async function doLiveFeedSweep(): Promise<LiveFeedResponse> {
   for (const j of recent ?? []) {
     if (!n.has(j.mint)) launchesSeen++;
     plant(n, j, now);
+  }
+  // Catch up on young coins that launched while nobody was watching.
+  const sweep = feedSweeps++;
+  if (sweep < NURSERY.catchUpAtStart || sweep % NURSERY.catchUpEverySweeps === 0) {
+    const i = sweep < NURSERY.catchUpAtStart ? sweep : Math.floor(now / 60_000);
+    for (const j of await fetchJupList(EARLY_LISTS[i % EARLY_LISTS.length])) if (j.createdMs !== null) plant(n, j, now);
   }
   await primeJupTokens(due(n, now, NURSERY.recheckPerSweep), true);
   for (const mint of [...n.keys()]) {
@@ -1196,7 +1204,7 @@ async function doAssessLongHold(address: string, fresh = false): Promise<LhOut> 
   const holderCount = analysis.holders?.holderCount ?? null;
   const result = assessLongHold(analysis, risk, { ageDays, candles });
   const tracked = (await loadGems()).gems.find((g) => g.address === address);
-  const early = assessEarlyGem(analysis, risk, { history: tracked?.snapshots ?? [] });
+  const early = assessEarlyGem(analysis, risk, { history: tracked?.snapshots ?? (await loadNursery()).get(address)?.h ?? [] });
 
   const symbol = analysis.identity.symbol;
   const mcap = analysis.market?.marketCapEur ?? null;
@@ -1314,7 +1322,7 @@ async function getGems(): Promise<GemsResponse> {
 
 /** Launch score from whatever the scan has (lite or full). Unknowns score 0. */
 function earlyFor(entry: CacheEntry): EarlyGemResult {
-  return assessEarlyGem(entry.analysis, entry.risk, { history: [] });
+  return assessEarlyGem(entry.analysis, entry.risk, { history: nursery?.get(entry.analysis.identity.address)?.h ?? [] });
 }
 
 /* Spotting ─────────────────────────────────────────────────────────────── */
@@ -1402,6 +1410,7 @@ async function enlistGem(mint: string, out: NonNullable<LhOut>, source: 'auto' |
       source,
       spottedAt: now,
       spottedMcap: out.mcap as number,
+      bornAt: out.analysis.identity.ageMinutes !== null ? now - out.analysis.identity.ageMinutes * 60_000 : null,
       status: 'ACTIVE',
       dropReason: null,
       stage,

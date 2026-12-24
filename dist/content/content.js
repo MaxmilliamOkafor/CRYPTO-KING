@@ -108,6 +108,12 @@ var EARLY_GEM = {
   /** Nothing passes before this age: bots buy the first seconds of everything,
    *  and scores were only ever tested from 3 minutes on. */
   minAgeToPassMinutes: 2.5,
+  /** Our own measurements must span this long before they count as a trend. */
+  minTrendMinutes: 9,
+  /** Lost this share of its holders on day one = people are getting out. */
+  maxHolderLossPct: 15,
+  /** Down this much in 24h can still pass, but never as STRONG. */
+  fallingPct: 30,
   /** A coin whose creator opened the pool themselves can't pass this young
    *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
    *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */
@@ -128,6 +134,53 @@ var EARLY_GEM = {
   /** Keep following DROPPED coins (price only) this long, so the report
    *  includes the losers too — otherwise it would be survivorship bias. */
   followDroppedDays: 31
+};
+var LONG_HOLD = {
+  enabled: true,
+  /** Younger than this = inside the rug/abandon window — can't judge durability. */
+  minAgeDays: 3,
+  /** Above this market cap the coin is already "discovered" — tier LATE. */
+  lateMcapUsd: 25e7,
+  /** "Still early" strength shown below this cap. */
+  earlyMcapUsd: 1e7,
+  /** Score thresholds for tiers. */
+  candidateScore: 70,
+  watchScore: 50,
+  /** Hard disqualifiers (any one → NOT A HOLD). */
+  maxLargestWalletPct: 8,
+  maxDevPct: 5,
+  maxTop10Pct: 38,
+  /** Close below this share of the all-time high WITH lower lows = death spiral. */
+  deathSpiralAthShare: 0.1,
+  /** Radar sweep: how often, and how many candidates get a full deep check
+   *  (full scan + price history + holders) per sweep. Everything else gets a
+   *  cheap quick screen (DexScreener, 30 coins per request). */
+  radarEveryMinutes: 1,
+  // CONSTANT: a tick every minute, panel open or not
+  radarDeepChecksPerSweep: 4,
+  // ×60/h = 240 deep checks/hour within free API limits
+  /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
+   *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
+   *  by early conviction, 3+ days by the long-hold screen. */
+  radarMinAgeDays: 1 / 24,
+  // from 1 hour: before that nobody can tell bots from people
+  /** Watched coins re-screened per tick (99 per request). */
+  radarScreenPerTick: 200,
+  radarMaxAgeDays: 21,
+  /** Low on purpose: early gems sit at $12–30k with ~$5k in the pool. (💎 still
+   *  needs $7.5k; below it a sale moves the price too much.) */
+  radarMinLiquidityUsd: 5e3,
+  radarMinMcapUsd: 12e3,
+  radarMaxMcapUsd: 5e6,
+  /** Keep this many coins in the radar list (deep-checked + quick-screened). */
+  radarMaxRows: 80,
+  /** Launches the live feed has seen are remembered (newest N) and revisited
+   *  once they're old enough — the best source of young survivors. */
+  seenLaunchesMax: 4e3,
+  /** Re-assess a radar coin after this long. */
+  reassessHours: 6,
+  /** Outcome checks for the long-hold report card. */
+  ledgerCheckDays: [7, 30]
 };
 var INLINE_BADGES = {
   enabled: true,
@@ -541,7 +594,9 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
   if (flow.verdict === "fake") hard(flow.note);
   const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
-  const fromPeak = peak > 0 && mcap !== null ? mcap / peak : null;
+  const span = x.history.length ? (x.now ?? Date.now()) - x.history[0].at : 0;
+  const trend = span >= t.minTrendMinutes * 6e4;
+  const fromPeak = trend && peak > 0 && mcap !== null ? mcap / peak : null;
   const live = assessLiveState(a.market);
   if (live.state === "DEAD") hard(`Already rugged/dead \u2014 ${live.reasons[0] ?? "market collapsed."}`);
   if (live.state === "DUMPING") dq.push(`Dumping right now \u2014 ${live.reasons[0] ?? "falling hard."}`);
@@ -635,7 +690,18 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     cv.score += ch24 >= 20 ? 6 : ch24 >= 5 ? 4 : ch24 >= 0 ? 2 : 0;
     if (ch24 >= 5) cv.good.push(`Holders up ${ch24.toFixed(0)}% in 24h.`);
     else if (ch24 < -3) cv.bad.push(`Holders down ${Math.abs(ch24).toFixed(0)}% in 24h \u2014 people are leaving.`);
-  } else cv.unknown.push("holder trend past day one");
+  } else if (trend && holders !== null && x.history[0].holders) {
+    const first = x.history[0].holders;
+    const grew = (holders / first - 1) * 100;
+    cv.score += grew >= 20 ? 6 : grew >= 5 ? 4 : grew >= 0 ? 2 : 0;
+    const over = fmtAge(span / 36e5);
+    if (grew >= 5) cv.good.push(`Still growing: ${first.toLocaleString("en-US")} \u2192 ${holders.toLocaleString("en-US")} holders over ${over}.`);
+    else if (grew < -3) {
+      const msg = `Holders leaving: ${first.toLocaleString("en-US")} \u2192 ${holders.toLocaleString("en-US")} over ${over}.`;
+      cv.bad.push(msg);
+      if (grew <= -t.maxHolderLossPct) dq.push(msg);
+    }
+  } else cv.unknown.push("holder trend");
   const held = heldThroughDip(x.history);
   if (held === null) cv.unknown.push("reaction to its first dip");
   else if (held) {
@@ -661,6 +727,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     bad: p.bad,
     unknown: p.unknown
   }));
+  const falling = (a.market?.priceChange24h ?? 0) <= -t.fallingPct;
   const tooNew = ageHours !== null && ageHours * 60 < t.minAgeToPassMinutes;
   const total = pillars.reduce((s, p) => s + p.score, 0);
   const score = tooNew ? Math.min(total, t.promisingScore - 1) : total;
@@ -668,7 +735,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   let verdict;
   if (risk.insufficientData) verdict = "NO_DATA";
   else if (dq.length > 0) verdict = "REJECT";
-  else if (score >= t.strongScore && coreVerified && !farmer) verdict = "STRONG";
+  else if (score >= t.strongScore && coreVerified && !farmer && !falling) verdict = "STRONG";
   else if (score >= t.promisingScore) verdict = "PROMISING";
   else verdict = "WEAK";
   return {
@@ -680,7 +747,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     hardBreak: dq.length > 0 && !softOnly,
     // Evidence of people first — it's what the one-line summary shows.
     strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
-    concerns: [...tooNew ? ["Under 3 minutes old \u2014 the first buyers are mostly bots. Re-measured shortly."] : [], ...pillars.flatMap((p) => p.bad)],
+    concerns: [...tooNew ? ["Under 3 minutes old \u2014 the first buyers are mostly bots. Re-measured shortly."] : [], ...falling ? [`Down ${Math.abs(Math.round(a.market?.priceChange24h ?? 0))}% in 24h \u2014 wait for it to hold a level.`] : [], ...pillars.flatMap((p) => p.bad)],
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,
     curveProgressPct: prog
@@ -1619,8 +1686,8 @@ function renderHome() {
     </div>
 
     <div class="pane" data-pane="picks">
-      <div class="scan-head"><span class="live-dot"></span><span class="t">Top picks right now \u2014 best first</span></div>
-      <div class="grade-legend">The short list: launches, young coins (6 hours \u2013 21 days) and coins you're tracking, <b>merged and ranked</b>. Only coins that currently <b>pass their checks</b> appear. \u2713 = full background check done \xB7 \u{1F331} = launch score only (click to run the full check). Worth researching \u2014 never a buy signal.</div>
+      <div class="scan-head"><span class="live-dot"></span><span class="t">Top picks right now \u2014 early low caps first</span></div>
+      <div class="grade-legend">The short list: launches, young coins (1 hour \u2013 21 days) and coins you're tracking, <b>merged and ranked</b>. Only coins that currently <b>pass their checks</b> appear. \u2713 = full background check done \xB7 \u{1F331} = launch score only (click to run the full check). Worth researching \u2014 never a buy signal.</div>
       <div class="picks-status">Scanning\u2026</div>
       <div class="picks-box"></div>
     </div>
@@ -1658,7 +1725,7 @@ function renderHome() {
     <div class="pane" data-pane="radar">
     <div class="scan-section radar-section">
       <div class="scan-head">
-        <span class="t">\u{1F3D4} Young-gem radar \u2014 6 hours \u2013 21 days old, under $5M, best first</span>
+        <span class="t">\u{1F3D4} Young-gem radar \u2014 1 hour \u2013 21 days old, under $5M, best first</span>
         <button class="rescan radar-run" title="Run a scan tick now">\u21BB Scan now</button>
       </div>
       <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): coins gaining real traction, plus every launch that survives its first hours, are screened and the best get the full check. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) \u2014 higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
@@ -2109,7 +2176,9 @@ function refreshPicksBox() {
       box.innerHTML = `<div class="scan-empty">Nothing passes right now. That's normal \u2014 about 95% of coins don't. Scanning continues every minute, even with this panel closed; picks appear here (and as desktop alerts) the moment one passes.</div>`;
       return;
     }
-    box.innerHTML = res.picks.map((p) => {
+    const low = res.picks.filter((p) => p.lowCap).length;
+    const section = (i) => i === 0 && low > 0 ? `<div class="divider">\u{1F331} Early low caps \u2014 under $100k, under a day old (${low}). Most risk, most room.</div>` : i === low ? `<div class="divider">${low > 0 ? "" : "No early low cap passes right now. "}Further along \u2014 more proven, less room</div>` : "";
+    box.innerHTML = res.picks.map((p, i) => {
       const gc = gradeColors(p.score);
       const v = p.verdict;
       const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v] : EARLY_VERDICT_META[v];
@@ -2120,7 +2189,7 @@ function refreshPicksBox() {
         age,
         p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}\xD7 since spotted` : null
       ].filter(Boolean).join(" \xB7 ");
-      return `
+      return section(i) + `
           <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc(p.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? "\u2014" : `${p.score}%`}</span>
             <span class="si-main">
@@ -2169,7 +2238,7 @@ function refreshRadarBox(force) {
     const shown = res.rows.filter((r) => radarShowRejected || r.passed);
     const toggle = rejected.length ? `<button class="rescan radar-rej">${radarShowRejected ? "hide" : "show"} ${rejected.length} rejected</button>` : "";
     if (shown.length === 0) {
-      box.innerHTML = `<div class="scan-empty">${res.rows.length === 0 ? "First scan in progress \u2014 young coins (6 hours \u2013 21 days, under $5M) appear here within a few minutes and keep updating every minute." : "Nothing passes right now \u2014 most young coins don\u2019t. Scanning continues every minute."}</div>${toggle}`;
+      box.innerHTML = `<div class="scan-empty">${res.rows.length === 0 ? "First scan in progress \u2014 young coins (1 hour \u2013 21 days, under $5M) appear here within a few minutes and keep updating every minute." : "Nothing passes right now \u2014 most young coins don\u2019t. Scanning continues every minute."}</div>${toggle}`;
     } else {
       box.innerHTML = shown.map((r) => {
         const meta = [r.ageDays !== null ? r.ageDays < 2 ? `${Math.round(r.ageDays * 24)}h old` : `${Math.floor(r.ageDays)}d old` : null, r.marketCapUsd !== null ? eurShort(r.marketCapUsd) : null].filter(Boolean).join(" \xB7 ");

@@ -10,6 +10,7 @@
 
 import { NURSERY } from '../config.ts';
 import type { JupToken } from './jupiterTokens.ts';
+import type { GemSnapshot } from './types.ts';
 
 export interface Seedling {
   mint: string;
@@ -19,6 +20,8 @@ export interface Seedling {
   at: number;
   /** Highest market cap seen. */
   peak: number;
+  /** Our own measurements, oldest first — is it still growing? */
+  h?: GemSnapshot[];
   j: JupToken;
 }
 
@@ -36,13 +39,21 @@ export function plant(n: Nursery, j: JupToken, now: number, t = NURSERY): void {
   if (now - born > t.maxAgeMinutes * 60_000) return;
   const prev = n.get(j.mint);
   const cap = j.marketCapUsd ?? 0;
-  n.set(j.mint, { mint: j.mint, t: prev?.t ?? born, at: j.at, peak: Math.max(prev?.peak ?? 0, cap), j });
+  n.set(j.mint, { mint: j.mint, t: prev?.t ?? born, at: j.at, peak: Math.max(prev?.peak ?? 0, cap), h: remember(prev?.h ?? [], j, t), j });
+}
+
+function remember(h: GemSnapshot[], j: JupToken, t = NURSERY): GemSnapshot[] {
+  const last = h[h.length - 1];
+  if (last && j.at - last.at < t.historyEveryMinutes * 60_000) return h;
+  const next = [...h, { at: j.at, mcap: j.marketCapUsd, holders: j.holderCount, liquidity: j.liquidityUsd, score: null, dead: false }];
+  // Full: thin out the older half, so the first measurement (the baseline) stays.
+  return next.length <= t.historyMax ? next : next.filter((_, i) => i === 0 || i >= next.length / 2 || i % 2 === 0);
 }
 
 /** Coins due a re-measure, most overdue first. */
 export function due(n: Nursery, now: number, max: number): string[] {
   return [...n.values()]
-    .map((s) => ({ s, late: now - s.at - recheckEveryMs((now - s.t) / 60_000) }))
+    .map((s) => ({ s, late: now - s.at - recheckEveryMs((now - s.t) / 60_000) / ((s.j.holderCount ?? 0) >= NURSERY.hotHolders ? 2 : 1) }))
     .filter((x) => x.late >= 0)
     .sort((a, b) => b.late - a.late)
     .slice(0, max)

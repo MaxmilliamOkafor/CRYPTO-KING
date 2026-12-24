@@ -396,6 +396,8 @@ export interface TrackedGem {
   spottedAt: number;
   /** Market cap when first spotted — every multiple is measured from here. */
   spottedMcap: number;
+  /** Launch time (ms). Absent on coins tracked before 3.1. */
+  bornAt?: number | null;
   status: TrackedStatus;
   dropReason: string | null;
   stage: GemStage;

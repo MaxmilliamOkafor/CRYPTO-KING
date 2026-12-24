@@ -23,6 +23,8 @@ import type { EarlyGemResult, EarlyVerdict, GemPortfolioRow, GemSnapshot, GemSta
 export interface EarlyInputs {
   /** Our own snapshots (oldest first) — empty at first sight. */
   history: GemSnapshot[];
+  /** For tests and replays; defaults to the clock. */
+  now?: number;
 }
 
 type Acc = { score: number; max: number; good: string[]; bad: string[]; unknown: string[] };
@@ -81,7 +83,9 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   if (flow.verdict === 'fake') hard(flow.note as string);
   // How far below its best this coin sits, from our own measurements.
   const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
-  const fromPeak = peak > 0 && mcap !== null ? mcap / peak : null;
+  const span = x.history.length ? (x.now ?? Date.now()) - x.history[0].at : 0;
+  const trend = span >= t.minTrendMinutes * 60_000;
+  const fromPeak = trend && peak > 0 && mcap !== null ? mcap / peak : null;
   const live = assessLiveState(a.market);
   if (live.state === 'DEAD') hard(`Already rugged/dead — ${live.reasons[0] ?? 'market collapsed.'}`);
   if (live.state === 'DUMPING') dq.push(`Dumping right now — ${live.reasons[0] ?? 'falling hard.'}`); // soft
@@ -191,7 +195,19 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     cv.score += ch24 >= 20 ? 6 : ch24 >= 5 ? 4 : ch24 >= 0 ? 2 : 0;
     if (ch24 >= 5) cv.good.push(`Holders up ${ch24.toFixed(0)}% in 24h.`);
     else if (ch24 < -3) cv.bad.push(`Holders down ${Math.abs(ch24).toFixed(0)}% in 24h — people are leaving.`);
-  } else cv.unknown.push('holder trend past day one');
+  } else if (trend && holders !== null && x.history[0].holders) {
+    // Day one: judged on our own measurements since we first saw it.
+    const first = x.history[0].holders;
+    const grew = (holders / first - 1) * 100;
+    cv.score += grew >= 20 ? 6 : grew >= 5 ? 4 : grew >= 0 ? 2 : 0;
+    const over = fmtAge(span / 3_600_000);
+    if (grew >= 5) cv.good.push(`Still growing: ${first.toLocaleString('en-US')} → ${holders.toLocaleString('en-US')} holders over ${over}.`);
+    else if (grew < -3) {
+      const msg = `Holders leaving: ${first.toLocaleString('en-US')} → ${holders.toLocaleString('en-US')} over ${over}.`;
+      cv.bad.push(msg);
+      if (grew <= -t.maxHolderLossPct) dq.push(msg); // soft: a holder watches, a buyer waits
+    }
+  } else cv.unknown.push('holder trend');
   const held = heldThroughDip(x.history);
   if (held === null) cv.unknown.push('reaction to its first dip');
   else if (held) {
@@ -219,6 +235,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     bad: p.bad,
     unknown: p.unknown,
   }));
+  const falling = (a.market?.priceChange24h ?? 0) <= -t.fallingPct;
   const tooNew = ageHours !== null && ageHours * 60 < t.minAgeToPassMinutes;
   const total = pillars.reduce((s, p) => s + p.score, 0);
   const score = tooNew ? Math.min(total, t.promisingScore - 1) : total;
@@ -227,7 +244,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   let verdict: EarlyVerdict;
   if (risk.insufficientData) verdict = 'NO_DATA';
   else if (dq.length > 0) verdict = 'REJECT';
-  else if (score >= t.strongScore && coreVerified && !farmer) verdict = 'STRONG';
+  else if (score >= t.strongScore && coreVerified && !farmer && !falling) verdict = 'STRONG';
   else if (score >= t.promisingScore) verdict = 'PROMISING';
   else verdict = 'WEAK';
 
@@ -240,7 +257,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     hardBreak: dq.length > 0 && !softOnly,
     // Evidence of people first — it's what the one-line summary shows.
     strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
-    concerns: [...(tooNew ? ['Under 3 minutes old — the first buyers are mostly bots. Re-measured shortly.'] : []), ...pillars.flatMap((p) => p.bad)],
+    concerns: [...(tooNew ? ['Under 3 minutes old — the first buyers are mostly bots. Re-measured shortly.'] : []), ...(falling ? [`Down ${Math.abs(Math.round(a.market?.priceChange24h ?? 0))}% in 24h — wait for it to hold a level.`] : []), ...pillars.flatMap((p) => p.bad)],
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,
     curveProgressPct: prog,

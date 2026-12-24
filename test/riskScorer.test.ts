@@ -1055,6 +1055,33 @@ test('WORDING: a day-one coin is measured since launch, not "in 24h"', () => {
   assert.equal(priceMove(null, 5), null);
 });
 
+test('EARLY: a coin down 30%+ in a day is never STRONG', () => {
+  const t = freshLaunch();
+  t.identity.ageMinutes = 33 * 60;
+  const up = eg(t, earlyIn());
+  t.market!.priceChange24h = -44;
+  const down = eg(t, earlyIn());
+  assert.equal(up.verdict, 'STRONG');
+  assert.equal(down.verdict, 'PROMISING');
+  assert.match(down.concerns[0], /Down 44% in 24h/);
+});
+
+test('EARLY: our own measurements separate growing coins from a one-off burst', () => {
+  const now = Date.now();
+  const M = 60_000;
+  const snap = (minAgo: number, holders: number, mcap: number): GemSnapshot => ({ at: now - minAgo * M, mcap, holders, liquidity: null, score: null, dead: false });
+  const run = (h: GemSnapshot[]) => assessEarlyGem(freshLaunch(), scoreToken(freshLaunch()), { history: h, now }); // 420 holders at $45k now
+  const growing = run([snap(20, 200, 20_000), snap(10, 320, 35_000)]);
+  const leaving = run([snap(20, 600, 90_000), snap(10, 500, 70_000)]);
+  const unknown = run([]);
+  assert.ok(growing.score! > unknown.score!, `${growing.score} > ${unknown.score}`);
+  assert.equal(leaving.verdict, 'REJECT');
+  assert.equal(leaving.hardBreak, false, 'someone already holding it keeps being warned, not dropped');
+  assert.ok(growing.strengths.some((s) => /Still growing: 200 → 420 holders over 20 min/.test(s)), growing.strengths.join(' | '));
+  assert.ok(leaving.concerns.some((s) => /Holders leaving/.test(s)));
+  assert.equal(run([snap(2, 200, 20_000)]).score, unknown.score, 'two minutes is not a trend');
+});
+
 test('EARLY: nothing passes in its first minutes, however busy', () => {
   const at = (ageMinutes: number) => {
     const t = freshLaunch();
@@ -1203,12 +1230,12 @@ test('RADAR: a young, active, low-cap coin passes; dumping / fake / thin / dead 
   assert.equal(quickScreen(jt({ h1: st({ priceChange: -45 }) }), 4).pass, false); // dumping
   assert.match(quickScreen(jt({ h24: st({ volumeUsd: 1_500_000, organicBuyers: 1 }) }), 4).reason!, /bots trading/);
   assert.equal(quickScreen(jt({ h24: st({ volumeUsd: 1_500_000, organicBuyers: 60 }) }), 4).pass, true, 'busy with real people is not wash trading');
-  assert.match(quickScreen(jt({ liquidityUsd: 5_000 }), 4).reason!, /thin/);
+  assert.match(quickScreen(jt({ liquidityUsd: 4_000 }), 4).reason!, /thin/);
   assert.match(quickScreen(jt({ top10Pct: 55 }), 4).reason!, /Top 10/);
   assert.match(quickScreen(jt({ devPct: 9 }), 4).reason!, /Dev/);
   assert.equal(quickScreen(jt({ suspicious: true }), 4).pass, false);
   assert.equal(quickScreen(jt({ liquidityUsd: 900 }), 4).dead, true, 'dead coins are dropped from the watch list entirely');
-  assert.equal(quickScreen(jt(), 0.1).pass, false, 'the first hours belong to the Launches tab');
+  assert.equal(quickScreen(jt(), 0.02).pass, false, 'the first hours belong to the Launches tab');
 });
 
 test('RADAR: ranking puts the best first — real buyers, holder growth, spread, depth, earliness', () => {
@@ -1345,6 +1372,24 @@ test('REAL BUYERS: a coin Jupiter has not judged yet is unknown, never "0 — on
   const r = eg(t, earlyIn());
   assert.notEqual(r.verdict, 'REJECT', r.disqualifiers.join(' | '));
   assert.ok(!r.concerns.some((c) => /bots/.test(c)));
+});
+
+test('NURSERY: remembers how a coin grew, keeps the first reading, and re-checks busy coins sooner', () => {
+  const M = 60_000;
+  const t0 = 1_800_000_000_000;
+  const n: Nursery = new Map();
+  for (let m = 2; m <= 300; m += 2) plant(n, jt({ createdMs: t0, at: t0 + m * M, holderCount: m * 5, marketCapUsd: 20_000 }), t0 + m * M);
+  const h = [...n.values()][0].h!;
+  assert.ok(h.length <= 24 && h.length >= 12, `${h.length} kept`);
+  assert.equal(h[0].holders, 10, 'the baseline survives thinning');
+  assert.ok(h.every((x, i) => i === 0 || x.at > h[i - 1].at));
+  const lateAt = (holders: number) => {
+    const one: Nursery = new Map();
+    plant(one, jt({ createdMs: t0, at: t0 + 60 * M, holderCount: holders, marketCapUsd: 20_000 }), t0 + 60 * M);
+    return due(one, t0 + 66 * M, 5).length;
+  };
+  assert.equal(lateAt(400), 1);
+  assert.equal(lateAt(41), 0);
 });
 
 test('NURSERY: launches are re-measured, the dead leave, survivors stay', () => {
@@ -1511,7 +1556,12 @@ test('V2 Top Picks: one merged list, best first, only coins that currently pass'
     [radar('CAND', 'CANDIDATE', 90), radar('WATCHY', 'WATCH', 60), radar('FAILED', 'NOT_A_HOLD', 30, false), radar('QUEUED', null, 0, true, 'quick'), radar('HELD', 'WATCH', 55)],
     [feedRow('SEEDY', 'STRONG', 70), feedRow('MEH', 'PROMISING', 50), feedRow('DUMPER', 'STRONG', 75, { liveState: 'DUMPING' }), feedRow('CAND', 'STRONG', 99)],
   );
-  assert.deepEqual(picks.map((p) => p.address), ['CAND', 'HELD', 'WATCHY', 'SEEDY']);
+  assert.deepEqual(picks.map((p) => p.address), ['SEEDY', 'CAND', 'HELD', 'WATCHY'], 'early low caps lead, then the proven ones');
+  assert.deepEqual(picks.map((p) => p.lowCap), [true, false, false, false]);
+  const older = buildPicks([], [], [feedRow('MEH', 'PROMISING', 50, { ageMinutes: 12 })]);
+  assert.deepEqual(older.map((p) => p.address), ['MEH'], 'a launch still passing after 10 minutes is a pick; at 5 minutes it is not yet');
+  const many = buildPicks([], Array.from({ length: 30 }, (_, i) => radar(`R${i}`, 'CANDIDATE', 90)), [feedRow('TINY', 'STRONG', 66)]);
+  assert.equal(many[0].address, 'TINY', 'bigger coins can never push an early low cap off the list');
   const held = picks.find((p) => p.address === 'HELD')!;
   assert.equal(held.source, 'tracked', 'the tracked entry (with its multiple) wins over the radar row');
   near(held.multiple, 3);

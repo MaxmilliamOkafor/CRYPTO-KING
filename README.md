@@ -20,7 +20,7 @@ No keys, no wallet, no setup. After an update, press ↻ on the extension's card
 |---|---|
 | 🏆 **Picks** | One short list, best first: launches, young coins and coins you track. Only coins that pass their checks right now. ✓ = full background check done. |
 | 📡 **Launches** | Every new Solana launch, re-measured as it ages. Coins that pass come first, then the closest runners-up. |
-| 🏔 **Radar** | Coins 6 hours to 21 days old, $30k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
+| 🏔 **Radar** | Coins 1 hour to 21 days old, $12k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
 | 💼 **Holds** | Coins being followed (automatically or by you), with alerts on milestones and when the reason to hold breaks. |
 | 🔍 **Scan** | Any address you paste, plus the coins linked on the page. |
 

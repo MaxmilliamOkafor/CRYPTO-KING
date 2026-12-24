@@ -778,6 +778,8 @@ export const LIVE = {
   detailEveryMs: 5000,
   /** Sell check for coins the user holds. */
   sellCheckEveryMs: 60_000,
+  /** …but never more often than this in total: it shares Jupiter's allowance. */
+  sellSpacingMs: 8_000,
   /** Points kept per coin; older ones are thinned to one per 15 seconds. */
   fineMs: 2 * 60_000,
   coarseStepMs: 15_000,

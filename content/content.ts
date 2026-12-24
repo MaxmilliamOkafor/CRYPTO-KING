@@ -1202,11 +1202,22 @@ function refreshPicksBox(): void {
                 <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? '#8fe0a6' : '#c9b56a'}" title="${p.deepChecked ? 'Full background check done' : 'Launch score only — click to run the full check'}">${p.deepChecked ? '✓ checked' : '🌱 launch score'}</span></span>
               <span class="si-reason">${esc(meta)}${meta && p.headline ? ' · ' : ''}${esc(p.headline ?? '')}</span>
             </span>
+            ${p.source === 'tracked' ? '' : `<button class="copy follow" data-follow="${esc(p.address)}" title="Follow it live under ⚡ My coins">⚡</button>`}
             <button class="copy" data-copy="${esc(p.address)}" title="Copy token address">⧉</button>
           </div>`;
       })
       .join('');
     wireRowHandlers(box);
+    box.querySelectorAll<HTMLButtonElement>('.follow').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        btn.textContent = '…';
+        chrome.runtime.sendMessage({ type: 'TRACK_GEM', address: btn.dataset.follow ?? '' }, (r: GemsResponse | undefined) => {
+          const ok = !chrome.runtime.lastError && r?.ok;
+          btn.textContent = ok ? '✓' : '✕';
+          btn.title = ok ? 'Following: see ⚡ My coins' : r && !r.ok ? r.error : 'Could not follow it. Try again.';
+        });
+      }),
+    );
   });
 }
 
@@ -1560,6 +1571,7 @@ function wireRowHandlers(list: HTMLElement): void {
   list.querySelectorAll<HTMLButtonElement>('.copy').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (btn.dataset.copy === undefined) return; // another small button sharing the look
       copyToClipboard(btn.getAttribute('data-copy') ?? '', btn);
     });
   });

@@ -713,15 +713,16 @@ const live = createLive({
     const mine = new Set(watched.map((w) => w.address));
     const gems = (await loadGems()).gems
       .filter((g) => g.status === 'ACTIVE' && !mine.has(g.address))
-      .sort((a, b) => Number(PASSING.has(b.verdict)) - Number(PASSING.has(a.verdict)) || (b.score ?? 0) - (a.score ?? 0))
-      .map((g) => ({ address: g.address, symbol: g.symbol, source: 'gem' as const, passes: PASSING.has(g.verdict), blocker: null }));
+      // Coins the user picked come first and alert like watched ones.
+      .sort((a, b) => Number(b.source === 'manual') - Number(a.source === 'manual') || Number(PASSING.has(b.verdict)) - Number(PASSING.has(a.verdict)) || (b.score ?? 0) - (a.score ?? 0))
+      .map((g) => ({ address: g.address, symbol: g.symbol, source: g.source === 'manual' ? ('watch' as const) : ('gem' as const), passes: PASSING.has(g.verdict), blocker: null }));
     return [...watched, ...gems];
   },
   async history(address) {
     return (await loadGems()).gems.find((g) => g.address === address)?.snapshots ?? (await loadNursery()).get(address)?.h ?? [];
   },
   async check(address) {
-    const out = await assessLongHoldFor(address);
+    const out = await assessLongHoldFor(address, /*fresh*/ true); // "passes" must mean now
     if (!out) return null;
     const rooted = out.early.stage === 'ROOTED';
     const passes = PASSING.has(rooted ? out.result.tier : out.early.verdict);

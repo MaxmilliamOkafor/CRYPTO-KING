@@ -334,6 +334,8 @@ var LIVE = {
   detailEveryMs: 5e3,
   /** Sell check for coins the user holds. */
   sellCheckEveryMs: 6e4,
+  /** …but never more often than this in total: it shares Jupiter's allowance. */
+  sellSpacingMs: 8e3,
   /** Points kept per coin; older ones are thinned to one per 15 seconds. */
   fineMs: 2 * 6e4,
   coarseStepMs: 15e3,
@@ -2487,10 +2489,21 @@ function refreshPicksBox() {
                 <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? "#8fe0a6" : "#c9b56a"}" title="${p.deepChecked ? "Full background check done" : "Launch score only \u2014 click to run the full check"}">${p.deepChecked ? "\u2713 checked" : "\u{1F331} launch score"}</span></span>
               <span class="si-reason">${esc2(meta)}${meta && p.headline ? " \xB7 " : ""}${esc2(p.headline ?? "")}</span>
             </span>
+            ${p.source === "tracked" ? "" : `<button class="copy follow" data-follow="${esc2(p.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>`}
             <button class="copy" data-copy="${esc2(p.address)}" title="Copy token address">\u29C9</button>
           </div>`;
     }).join("");
     wireRowHandlers(box);
+    box.querySelectorAll(".follow").forEach(
+      (btn) => btn.addEventListener("click", () => {
+        btn.textContent = "\u2026";
+        chrome.runtime.sendMessage({ type: "TRACK_GEM", address: btn.dataset.follow ?? "" }, (r) => {
+          const ok = !chrome.runtime.lastError && r?.ok;
+          btn.textContent = ok ? "\u2713" : "\u2715";
+          btn.title = ok ? "Following: see \u26A1 My coins" : r && !r.ok ? r.error : "Could not follow it. Try again.";
+        });
+      })
+    );
   });
 }
 function refreshHealth() {
@@ -2773,6 +2786,7 @@ function wireRowHandlers(list) {
   list.querySelectorAll(".copy").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (btn.dataset.copy === void 0) return;
       copyToClipboard(btn.getAttribute("data-copy") ?? "", btn);
     });
   });

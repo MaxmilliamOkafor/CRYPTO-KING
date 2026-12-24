@@ -73,6 +73,7 @@ export function createLive(deps: LiveDeps) {
   let detailing = false;
   let lastDetail = 0;
   let lastFollow = 0;
+  let lastSell = 0;
   let lastSave = 0;
   let lastPriceOk = 0;
   /** Times of recent "worth a look" notifications — they are rationed. */
@@ -194,6 +195,7 @@ export function createLive(deps: LiveDeps) {
           .finally(() => (c.checking = false));
       }
     }
+    if (now - lastSell < LIVE.sellSpacingMs) return;
     for (const c of coins.values()) {
       const pos = positions[c.address];
       if (!pos || now - c.sellAskedAt < LIVE.sellCheckEveryMs) continue;
@@ -201,6 +203,7 @@ export function createLive(deps: LiveDeps) {
       const mcap = mcapOf(c);
       if (!j?.priceUsd || mcap === null) continue;
       c.sellAskedAt = now;
+      lastSell = now;
       const size = pos.amountUsd ? Math.max(1, pos.amountUsd * (mcap / pos.entryMcap)) : EXIT_REALITY.referencePositionUsd;
       void fetchSellQuote(c.address, j.priceUsd, j.decimals, size).then((q) => {
         if (q) c.sell = { impactPct: q.priceImpactPct, at: Date.now() };

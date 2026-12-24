@@ -95,6 +95,8 @@ var LIVE = {
   detailEveryMs: 5e3,
   /** Sell check for coins the user holds. */
   sellCheckEveryMs: 6e4,
+  /** …but never more often than this in total: it shares Jupiter's allowance. */
+  sellSpacingMs: 8e3,
   /** Points kept per coin; older ones are thinned to one per 15 seconds. */
   fineMs: 2 * 6e4,
   coarseStepMs: 15e3,

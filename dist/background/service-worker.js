@@ -566,6 +566,8 @@ var LIVE = {
   detailEveryMs: 5e3,
   /** Sell check for coins the user holds. */
   sellCheckEveryMs: 6e4,
+  /** …but never more often than this in total: it shares Jupiter's allowance. */
+  sellSpacingMs: 8e3,
   /** Points kept per coin; older ones are thinned to one per 15 seconds. */
   fineMs: 2 * 6e4,
   coarseStepMs: 15e3,
@@ -1350,6 +1352,7 @@ function createLive(deps) {
   let detailing = false;
   let lastDetail = 0;
   let lastFollow = 0;
+  let lastSell = 0;
   let lastSave = 0;
   let lastPriceOk = 0;
   let chatter = [];
@@ -1466,6 +1469,7 @@ function createLive(deps) {
         }).catch(() => void 0).finally(() => c.checking = false);
       }
     }
+    if (now2 - lastSell < LIVE.sellSpacingMs) return;
     for (const c of coins.values()) {
       const pos2 = positions[c.address];
       if (!pos2 || now2 - c.sellAskedAt < LIVE.sellCheckEveryMs) continue;
@@ -1473,6 +1477,7 @@ function createLive(deps) {
       const mcap = mcapOf(c);
       if (!j?.priceUsd || mcap === null) continue;
       c.sellAskedAt = now2;
+      lastSell = now2;
       const size = pos2.amountUsd ? Math.max(1, pos2.amountUsd * (mcap / pos2.entryMcap)) : EXIT_REALITY.referencePositionUsd;
       void fetchSellQuote(c.address, j.priceUsd, j.decimals, size).then((q) => {
         if (q) c.sell = { impactPct: q.priceImpactPct, at: Date.now() };
@@ -4619,14 +4624,18 @@ var live = createLive({
   async followed() {
     const watched = (await loadWatchlist()).map((w) => ({ address: w.address, symbol: w.symbol, source: "watch" }));
     const mine = new Set(watched.map((w) => w.address));
-    const gems = (await loadGems()).gems.filter((g) => g.status === "ACTIVE" && !mine.has(g.address)).sort((a, b) => Number(PASSING.has(b.verdict)) - Number(PASSING.has(a.verdict)) || (b.score ?? 0) - (a.score ?? 0)).map((g) => ({ address: g.address, symbol: g.symbol, source: "gem", passes: PASSING.has(g.verdict), blocker: null }));
+    const gems = (await loadGems()).gems.filter((g) => g.status === "ACTIVE" && !mine.has(g.address)).sort((a, b) => Number(b.source === "manual") - Number(a.source === "manual") || Number(PASSING.has(b.verdict)) - Number(PASSING.has(a.verdict)) || (b.score ?? 0) - (a.score ?? 0)).map((g) => ({ address: g.address, symbol: g.symbol, source: g.source === "manual" ? "watch" : "gem", passes: PASSING.has(g.verdict), blocker: null }));
     return [...watched, ...gems];
   },
   async history(address) {
     return (await loadGems()).gems.find((g) => g.address === address)?.snapshots ?? (await loadNursery()).get(address)?.h ?? [];
   },
   async check(address) {
-    const out = await assessLongHoldFor(address);
+    const out = await assessLongHoldFor(
+      address,
+      /*fresh*/
+      true
+    );
     if (!out) return null;
     const rooted = out.early.stage === "ROOTED";
     const passes = PASSING.has(rooted ? out.result.tier : out.early.verdict);

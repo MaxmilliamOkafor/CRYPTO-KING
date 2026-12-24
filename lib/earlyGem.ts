@@ -219,7 +219,9 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     bad: p.bad,
     unknown: p.unknown,
   }));
-  const score = pillars.reduce((s, p) => s + p.score, 0);
+  const tooNew = ageHours !== null && ageHours * 60 < t.minAgeToPassMinutes;
+  const total = pillars.reduce((s, p) => s + p.score, 0);
+  const score = tooNew ? Math.min(total, t.promisingScore - 1) : total;
   const coreVerified = m?.mintAuthorityActive === false && m?.freezeAuthorityActive === false && top10 !== null && whale !== null;
 
   let verdict: EarlyVerdict;
@@ -238,7 +240,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     hardBreak: dq.length > 0 && !softOnly,
     // Evidence of people first — it's what the one-line summary shows.
     strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
-    concerns: pillars.flatMap((p) => p.bad),
+    concerns: [...(tooNew ? ['Under 3 minutes old — the first buyers are mostly bots. Re-measured shortly.'] : []), ...pillars.flatMap((p) => p.bad)],
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,
     curveProgressPct: prog,

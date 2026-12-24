@@ -105,6 +105,9 @@ var EARLY_GEM = {
   checksPerTick: 6,
   /** Disqualifiers at launch. */
   /** Below this many holders, how the supply is spread says nothing yet. */
+  /** Nothing passes before this age: bots buy the first seconds of everything,
+   *  and scores were only ever tested from 3 minutes on. */
+  minAgeToPassMinutes: 2.5,
   /** A coin whose creator opened the pool themselves can't pass this young
    *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
    *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */
@@ -658,7 +661,9 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     bad: p.bad,
     unknown: p.unknown
   }));
-  const score = pillars.reduce((s, p) => s + p.score, 0);
+  const tooNew = ageHours !== null && ageHours * 60 < t.minAgeToPassMinutes;
+  const total = pillars.reduce((s, p) => s + p.score, 0);
+  const score = tooNew ? Math.min(total, t.promisingScore - 1) : total;
   const coreVerified = m?.mintAuthorityActive === false && m?.freezeAuthorityActive === false && top10 !== null && whale !== null;
   let verdict;
   if (risk.insufficientData) verdict = "NO_DATA";
@@ -675,7 +680,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     hardBreak: dq.length > 0 && !softOnly,
     // Evidence of people first — it's what the one-line summary shows.
     strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
-    concerns: pillars.flatMap((p) => p.bad),
+    concerns: [...tooNew ? ["Under 3 minutes old \u2014 the first buyers are mostly bots. Re-measured shortly."] : [], ...pillars.flatMap((p) => p.bad)],
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,
     curveProgressPct: prog

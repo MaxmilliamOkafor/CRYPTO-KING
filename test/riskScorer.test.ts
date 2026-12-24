@@ -1055,6 +1055,18 @@ test('WORDING: a day-one coin is measured since launch, not "in 24h"', () => {
   assert.equal(priceMove(null, 5), null);
 });
 
+test('EARLY: nothing passes in its first minutes, however busy', () => {
+  const at = (ageMinutes: number) => {
+    const t = freshLaunch();
+    t.identity.ageMinutes = ageMinutes;
+    return eg(t, earlyIn());
+  };
+  assert.equal(at(0.3).verdict, 'WEAK');
+  assert.ok((at(0.3).score ?? 100) < 45);
+  assert.match(at(0.3).concerns[0], /mostly bots/);
+  assert.ok(['PROMISING', 'STRONG'].includes(at(3).verdict));
+});
+
 test('EARLY: a dev-opened pool cannot pass until its liquidity is proven locked', () => {
   const own = (lp: 'unknown' | 'locked' | 'burned', ageMinutes = 10) => {
     const t = freshLaunch();

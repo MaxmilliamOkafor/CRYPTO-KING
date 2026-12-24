@@ -229,6 +229,9 @@ export const EARLY_GEM = {
   checksPerTick: 6,
   /** Disqualifiers at launch. */
   /** Below this many holders, how the supply is spread says nothing yet. */
+  /** Nothing passes before this age: bots buy the first seconds of everything,
+   *  and scores were only ever tested from 3 minutes on. */
+  minAgeToPassMinutes: 2.5,
   /** A coin whose creator opened the pool themselves can't pass this young
    *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
    *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */

@@ -1249,8 +1249,8 @@ function refreshRadarBox(force: boolean): void {
             let badge: string;
             let tag: string;
             if (r.kind === 'quick') {
-              badge = `<span class="mini-badge" style="background:#2c3340;color:#cfd6e4" title="Quick-screen rank — deep check queued">Q${r.rank}</span>`;
-              tag = '<span class="lh-tier" style="background:#2c3340;color:#9fb0c8">⏳ deep check queued</span>';
+              badge = `<span class="mini-badge" style="background:#2c3340;color:#cfd6e4" title="Passed the quick screen. Gets its score after the full check, best first.">⏳</span>`;
+              tag = '<span class="lh-tier" style="background:#2c3340;color:#9fb0c8">full check next</span>';
             } else {
               const gc = gradeColors(r.score);
               const v = r.verdict as string;

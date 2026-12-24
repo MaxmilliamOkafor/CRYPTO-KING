@@ -806,7 +806,6 @@ export const SIGNALS = {
   holdersLeavingPct: 8,
   holdersGrowingPct: 5,
   highWindowMs: 60 * 60_000,
-  collapsePct: 50,
   stopLossPct: 35,
   trailFromMultiple: 1.8,
   trailPct: 40,

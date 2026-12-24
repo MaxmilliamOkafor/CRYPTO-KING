@@ -595,7 +595,6 @@ var SIGNALS = {
   holdersLeavingPct: 8,
   holdersGrowingPct: 5,
   highWindowMs: 60 * 6e4,
-  collapsePct: 50,
   stopLossPct: 35,
   trailFromMultiple: 1.8,
   trailPct: 40,
@@ -614,6 +613,9 @@ var SIGNALS = {
 
 // lib/alertLog.ts
 var isWarning = (k) => k === "EXIT" || k === "WARN";
+function upgradeLog(log) {
+  return log.filter((e) => e.rule !== "pressure" && e.rule !== "collapse").map((e) => e.kind !== "EXIT" || e.rule === "drained" ? e : { ...e, kind: e.rule === "stop" || e.rule === "trail" ? "LIMIT" : "WARN" });
+}
 function dueCheck(e, now2, mins = LIVE.checkAfterMinutes) {
   for (const m of mins) {
     if (String(m) in e.after) continue;
@@ -1207,12 +1209,14 @@ function sparkline(s, n = 40) {
 }
 
 // lib/signals.ts
+var popsUp = (rule) => /^(drained|dev-sold|liquidity|stop|trail|profit-)/.test(rule);
 var CALL_META = {
-  EXIT: { label: "\u{1F534} EXIT WARNING", color: "#8a1f1f", text: "#ffffff" },
-  WARN: { label: "\u{1F7E0} CAREFUL", color: "#8a4a10", text: "#ffffff" },
-  PROFIT: { label: "\u{1F4B0} PROFIT ZONE", color: "#b8860b", text: "#1b1b18" },
-  DIP: { label: "\u{1F535} DIP HOLDING", color: "#1f4f8a", text: "#ffffff" },
-  ENTRY: { label: "\u{1F7E2} ENTRY ZONE", color: "#1f6d3f", text: "#ffffff" },
+  EXIT: { label: "\u{1F534} RUGGED: POOL EMPTY", color: "#8a1f1f", text: "#ffffff" },
+  LIMIT: { label: "\u{1F3AF} YOUR LIMIT HIT", color: "#8a1f1f", text: "#ffffff" },
+  WARN: { label: "\u{1F7E0} HEADS UP", color: "#8a4a10", text: "#ffffff" },
+  PROFIT: { label: "\u{1F4B0} PROFIT TARGET", color: "#b8860b", text: "#1b1b18" },
+  DIP: { label: "\u{1F535} DIP HOLDING \xB7 untested", color: "#1f4f8a", text: "#ffffff" },
+  ENTRY: { label: "\u{1F7E2} STILL GROWING \xB7 untested", color: "#1f6d3f", text: "#ffffff" },
   CALM: { label: "NOTHING TO DO", color: "#2c303a", text: "#cfd3dc" },
   WAIT: { label: "WAIT", color: "#2c303a", text: "#9aa1af" }
 };
@@ -1230,74 +1234,67 @@ function before(s, k, ago) {
 var pct2 = (now2, then) => (now2 / then - 1) * 100;
 var n0 = (v) => Math.round(v).toLocaleString("en-US");
 function judge(series, ctx, c = SIGNALS) {
-  const wait = (why) => ({ kind: "WAIT", rule: "wait", title: why, reasons: [] });
+  const wait = (why) => ({ kind: "WAIT", rule: "wait", title: why, reasons: [], events: [] });
   if (series.length === 0) return wait("Waiting for the first price.");
   const end = series[series.length - 1].t;
   const mcap = latest(series, "mcap", c.staleMs);
   const liq = latest(series, "liquidity", c.staleMs);
   const priced = series.filter((x2) => x2.mcap !== null && x2.mcap > 0);
-  const exit = [];
-  let rule = "";
-  const out = (r, why) => {
-    rule ||= r;
-    exit.push(why);
-  };
+  const events = [];
+  const out = (kind, rule, why) => events.push({ kind, rule, why });
   const drained = series.filter((x2) => x2.liquidity !== null).slice(-2);
   if (drained.length === 2 && drained.every((x2) => x2.liquidity < c.deadLiquidityUsd && (x2.mcap === null || x2.mcap < c.deadLiquidityUsd))) {
-    out("drained", "The pool is empty. This coin has been rugged.");
+    out("EXIT", "drained", "The pool is empty. This coin has been rugged.");
   }
-  if (mcap === null && exit.length === 0) return wait("No live price right now.");
+  if (mcap === null && events.length === 0) return wait("No live price right now.");
   const recent = (ms) => priced.filter((x2) => end - x2.t <= ms);
   const devNow = latest(series, "devPct", c.staleMs);
   const devMax = Math.max(...series.map((x2) => x2.devPct ?? 0));
   if (devNow !== null && devMax - devNow >= c.devSoldPoints && devNow <= devMax * (1 - c.devSoldShare)) {
-    out("dev-sold", `The dev is selling: down from ${devMax.toFixed(1)}% to ${devNow.toFixed(1)}% of all coins.`);
+    out("WARN", "dev-sold", `The dev is selling: down from ${devMax.toFixed(1)}% to ${devNow.toFixed(1)}% of all coins.`);
   }
   if (liq !== null && mcap !== null) {
     const then = recent(c.liquidityWindowMs).find((x2) => x2.liquidity !== null && x2.liquidity > c.minLiquidityUsd);
     if (then) {
       const expected = then.liquidity * Math.min(1, Math.sqrt(mcap / then.mcap));
-      if (liq < expected * (1 - c.liquidityPulledShare)) out("liquidity", `Money is leaving the pool: $${n0(then.liquidity)} \u2192 $${n0(liq)}.`);
+      if (liq < expected * (1 - c.liquidityPulledShare)) out("WARN", "liquidity", `Money is leaving the pool: $${n0(then.liquidity)} \u2192 $${n0(liq)}.`);
     }
   }
   const holders = latest(series, "holders", c.staleMs);
   const holdersThen = before(series, "holders", c.holderWindowMs);
   const holderMove = holders !== null && holdersThen !== null && holdersThen >= c.minHolders ? pct2(holders, holdersThen) : null;
   if (holderMove !== null && holderMove <= -c.holdersLeavingPct) {
-    out("holders", `Holders are leaving: ${n0(holdersThen)} \u2192 ${n0(holders)}.`);
+    out("WARN", "holders", `Holders are leaving: ${n0(holdersThen)} \u2192 ${n0(holders)}.`);
   }
   const high = Math.max(...recent(c.highWindowMs).map((x2) => x2.mcap));
   const fromHigh = mcap !== null && high > 0 ? pct2(mcap, high) : 0;
-  if (fromHigh <= -c.collapsePct) out("collapse", `Down ${Math.round(-fromHigh)}% from its recent high.`);
   const entry = ctx.entryMcap ?? null;
   const x = entry && mcap !== null ? mcap / entry : null;
-  const peak = Math.max(ctx.peakMcap ?? 0, high);
+  const peak = Math.max(ctx.peakMcap ?? 0, mcap ?? 0);
   if (x !== null && entry) {
-    if (x <= 1 - c.stopLossPct / 100) out("stop", `Down ${Math.round((1 - x) * 100)}% on what you paid.`);
+    if (x <= 1 - c.stopLossPct / 100) out("LIMIT", "stop", `Down ${Math.round((1 - x) * 100)}% on what you paid.`);
     else if (peak / entry >= c.trailFromMultiple && mcap <= peak * (1 - c.trailPct / 100)) {
-      out("trail", `Was ${(peak / entry).toFixed(1)}\xD7 your entry, now ${x.toFixed(1)}\xD7: the profit is slipping away.`);
+      out("LIMIT", "trail", `Was ${(peak / entry).toFixed(1)}\xD7 your entry, now ${x.toFixed(1)}\xD7: the profit is slipping away.`);
     }
   }
-  if (exit.length) return { kind: "EXIT", rule, title: exit[0], reasons: exit };
+  if (x !== null && x >= c.profitMultiple) {
+    const step = [...c.profitSteps].reverse().find((v) => x >= v) ?? c.profitMultiple;
+    out("PROFIT", `profit-${step}x`, `${x.toFixed(1)}\xD7 what you paid. Selling ${Math.min(100, Math.round(100 / x))}% would return what you put in, before fees; the rest would ride for free.`);
+  }
+  if (events.length) {
+    const rank = ["EXIT", "LIMIT", "WARN", "PROFIT"];
+    events.sort((a, b) => rank.indexOf(a.kind) - rank.indexOf(b.kind));
+    return { kind: events[0].kind, rule: events[0].rule, title: events[0].why, reasons: events.map((e) => e.why), events };
+  }
   const buys = latest(series, "buys", c.staleMs);
   const sells = latest(series, "sells", c.staleMs);
   const net = latest(series, "netBuyers", c.staleMs);
   const m5 = before(series, "mcap", 5 * 6e4);
   const move5 = m5 && mcap !== null ? pct2(mcap, m5) : null;
-  const warn = [];
-  if (move5 !== null && move5 <= -c.fastDropPct) warn.push(`Down ${Math.round(-move5)}% in 5 minutes.`);
-  if (buys !== null && sells !== null && buys + sells >= c.minTrades && sells > buys * c.sellHeavy) warn.push(`Mostly selling: ${sells} sells to ${buys} buys in 5 minutes.`);
-  if (warn.length) return { kind: "WARN", rule: "pressure", title: warn[0], reasons: warn };
-  if (x !== null && x >= c.profitMultiple) {
-    const step = [...c.profitSteps].reverse().find((s) => x >= s) ?? c.profitMultiple;
-    const back = Math.min(100, Math.round(100 / x));
-    return {
-      kind: "PROFIT",
-      rule: `profit-${step}x`,
-      title: `${x.toFixed(1)}\xD7 what you paid.`,
-      reasons: [`Selling ${back}% would return what you put in, before fees; the rest would ride for free.`]
-    };
-  }
+  const calm = (rule, title, reasons = []) => ({ kind: "CALM", rule, title, reasons, events: [] });
+  if (move5 !== null && move5 <= -c.fastDropPct) return calm("falling", `Down ${Math.round(-move5)}% in 5 minutes.`);
+  if (buys !== null && sells !== null && buys + sells >= c.minTrades && sells > buys * c.sellHeavy) return calm("selling", `Mostly selling: ${sells} sells to ${buys} buys in 5 minutes.`);
+  const pattern = (kind, rule, reasons) => ({ kind, rule, title: reasons[0], reasons, events: [{ kind, rule, why: reasons.join(" ") }] });
   const span = priced.length > 1 ? end - priced[0].t : 0;
   if (ctx.passes === null) return wait("Background check still running.");
   if (!ctx.passes) return wait(ctx.blocker ? `Doesn't pass its check: ${ctx.blocker}` : "Doesn't pass its background check.");
@@ -1313,23 +1310,18 @@ function judge(series, ctx, c = SIGNALS) {
     if (end - lowAt >= c.dipHeldMs && mcap >= low * (1 + c.dipBouncePct / 100) && fromHigh <= -c.dipMinPct / 2) {
       if (holdersSteady && buying) {
         why.push(`Holders stayed (${n0(holdersThen)} \u2192 ${n0(holders)}).`, `${n0(net)} more wallets buying than selling.`, `Up ${Math.round(pct2(mcap, low))}% from the low.`);
-        return { kind: "DIP", rule: "dip", title: why[0] + " It is holding.", reasons: why };
+        return pattern("DIP", "dip", why);
       }
-      return { kind: "CALM", rule: "dip-unsure", title: "Off its low, but buyers are not back yet.", reasons: why };
+      return calm("dip-unsure", `${why[0]} Off its low, but buyers are not back yet.`);
     }
     if (fromHigh <= -c.dipMinPct) return wait("Dipping: no floor yet.");
   }
   const m10 = before(series, "mcap", 10 * 6e4);
   if (m10 && pct2(mcap, m10) >= c.chasingPct) return wait(`Up ${Math.round(pct2(mcap, m10))}% in 10 minutes: buying now is chasing.`);
   if (holderMove !== null && holderMove >= c.holdersGrowingPct && buying && fromHigh > -c.dipMinPct) {
-    return {
-      kind: "ENTRY",
-      rule: "entry",
-      title: "Passes its check and is still growing.",
-      reasons: [`Holders ${n0(holdersThen)} \u2192 ${n0(holders)}.`, `${n0(net)} more wallets buying than selling.`, "Not in the middle of a spike."]
-    };
+    return pattern("ENTRY", "entry", [`Holders ${n0(holdersThen)} \u2192 ${n0(holders)}.`, `${n0(net)} more wallets buying than selling.`, "Not in the middle of a spike."]);
   }
-  return { kind: "CALM", rule: "calm", title: "Steady. Nothing to act on.", reasons: [] };
+  return calm("calm", "Steady. Nothing to act on.");
 }
 
 // background/live.ts
@@ -1338,8 +1330,7 @@ var CLOSED = "ck:closed";
 var LOG = "ck:alert-log";
 var SESSION = "ck:live";
 var CHECK_EVERY_MS = 10 * 6e4;
-var ALERTS = /* @__PURE__ */ new Set(["EXIT", "WARN", "PROFIT", "DIP", "ENTRY"]);
-var ORDER = { EXIT: 0, PROFIT: 1, WARN: 2, DIP: 3, ENTRY: 4, CALM: 5, WAIT: 6 };
+var ORDER = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, DIP: 4, ENTRY: 5, CALM: 6, WAIT: 7 };
 function createLive(deps) {
   const coins = /* @__PURE__ */ new Map();
   const ports = /* @__PURE__ */ new Set();
@@ -1355,13 +1346,12 @@ function createLive(deps) {
   let lastSell = 0;
   let lastSave = 0;
   let lastPriceOk = 0;
-  let chatter = [];
   function load() {
     loaded ??= (async () => {
       const d = await chrome.storage.local.get([POSITIONS, CLOSED, LOG]);
       positions = d[POSITIONS] ?? {};
       closed = d[CLOSED] ?? [];
-      log = d[LOG] ?? [];
+      log = upgradeLog(d[LOG] ?? []);
       const s = (await chrome.storage.session.get(SESSION))[SESSION];
       for (const x of s ?? []) coins.set(x.a, { ...blank({ address: x.a, symbol: null, source: "gem" }), s: x.s, seen: x.seen });
     })();
@@ -1379,8 +1369,8 @@ function createLive(deps) {
       checking: false,
       sell: null,
       sellAskedAt: 0,
-      call: { kind: "WAIT", rule: "wait", title: "Waiting for the first price.", reasons: [] },
-      spell: { rule: "", since: 0 },
+      call: { kind: "WAIT", rule: "wait", title: "Waiting for the first price.", reasons: [], events: [] },
+      since: {},
       seen: {}
     };
   }
@@ -1486,26 +1476,22 @@ function createLive(deps) {
     }
   }
   async function maybeAlert(c, now2, mcap) {
-    const { kind, rule } = c.call;
-    if (c.spell.rule !== rule) c.spell = { rule, since: now2 };
-    if (!ALERTS.has(kind)) return;
-    const last = c.seen[rule];
-    const quiet = last !== void 0 && now2 - last < LIVE.alertQuietMs;
-    if (!quiet && now2 - c.spell.since < LIVE.alertConfirmMs) return;
-    c.seen[rule] = now2;
-    if (quiet) return;
-    const sym = c.symbol ?? `${c.address.slice(0, 4)}\u2026`;
-    log.unshift({ id: `${c.address}-${now2}`, address: c.address, symbol: c.symbol, kind, rule, title: c.call.title, at: now2, mcap: mcap ?? 0, after: {} });
+    const events = c.call.events;
+    c.since = Object.fromEntries(events.map((e) => [e.rule, c.since[e.rule] ?? now2]));
+    const fired = events.filter(({ rule }) => {
+      const last = c.seen[rule];
+      const quiet = last !== void 0 && now2 - last < LIVE.alertQuietMs;
+      if (!quiet && now2 - c.since[rule] < LIVE.alertConfirmMs) return false;
+      c.seen[rule] = now2;
+      return !quiet;
+    });
+    if (!fired.length) return;
+    for (const e of fired) log.unshift({ id: `${c.address}-${e.rule}-${now2}`, address: c.address, symbol: c.symbol, kind: e.kind, rule: e.rule, title: e.why, at: now2, mcap: mcap ?? 0, after: {} });
     log = log.slice(0, LIVE.logMax);
     await chrome.storage.local.set({ [LOG]: log });
-    const mine = c.source !== "gem";
-    const good = kind === "DIP" || kind === "ENTRY";
-    if (good) {
-      chatter = chatter.filter((t) => now2 - t < 36e5);
-      if (chatter.length >= 6) return;
-      chatter.push(now2);
-    } else if (!mine) return;
-    deps.notify(`${c.address}-${rule}`, `${CALL_META[kind].label}: ${sym}`, `${c.call.reasons.join(" ") || c.call.title} A rule, not advice. Click to open.`);
+    if (c.source === "gem") return;
+    const loud = fired.filter((e) => popsUp(e.rule));
+    if (loud.length) deps.notify(`${c.address}-${loud[0].rule}`, `${CALL_META[loud[0].kind].label}: ${c.symbol ?? `${c.address.slice(0, 4)}\u2026`}`, `${loud.map((e) => e.why).join(" ")} Click to open.`);
   }
   async function save(now2) {
     lastSave = now2;
@@ -1623,7 +1609,7 @@ function createLive(deps) {
     async setPosition(address, symbol, entryMcap, amountUsd) {
       await load();
       const old = positions[address];
-      positions[address] = { symbol: symbol ?? old?.symbol ?? null, entryMcap, amountUsd, at: old?.at ?? Date.now(), peakMcap: Math.max(entryMcap, old?.peakMcap ?? 0) };
+      positions[address] = { symbol: symbol ?? old?.symbol ?? null, entryMcap, amountUsd, at: old?.at ?? Date.now(), peakMcap: Math.max(entryMcap, old?.entryMcap === entryMcap ? old.peakMcap : 0) };
       await chrome.storage.local.set({ [POSITIONS]: positions });
       await refreshFollowed();
     },

@@ -8,12 +8,12 @@
  */
 
 import { EXIT_REALITY, LIVE, MOCK_MODE } from '../config.ts';
-import { dueCheck, scoreAlerts, type AlertEntry } from '../lib/alertLog.ts';
+import { dueCheck, scoreAlerts, upgradeLog, type AlertEntry } from '../lib/alertLog.ts';
 import { fetchLivePrices } from '../lib/dexscreenerClient.ts';
 import { fetchSellQuote } from '../lib/jupiterClient.ts';
 import { peekJupToken, primeJupTokens } from '../lib/jupiterTokens.ts';
 import { addTick, fromHistory, sparkline, type LiveSeries } from '../lib/liveSeries.ts';
-import { CALL_META, judge, type CallKind, type LiveCall } from '../lib/signals.ts';
+import { CALL_META, judge, popsUp, type CallKind, type LiveCall } from '../lib/signals.ts';
 import type { ClosedPosition, GemSnapshot, LiveCoin, LiveView, Position } from '../lib/types.ts';
 
 export interface Followed {
@@ -47,8 +47,8 @@ interface Coin extends Followed {
   sell: { impactPct: number; at: number } | null;
   sellAskedAt: number;
   call: LiveCall;
-  /** Rule currently in force and since when. */
-  spell: { rule: string; since: number };
+  /** Rules in force now → since when. */
+  since: Record<string, number>;
   /** rule → last moment it was in force. */
   seen: Record<string, number>;
 }
@@ -58,8 +58,7 @@ const CLOSED = 'ck:closed';
 const LOG = 'ck:alert-log';
 const SESSION = 'ck:live';
 const CHECK_EVERY_MS = 10 * 60_000;
-const ALERTS: ReadonlySet<CallKind> = new Set(['EXIT', 'WARN', 'PROFIT', 'DIP', 'ENTRY']);
-const ORDER: Record<CallKind, number> = { EXIT: 0, PROFIT: 1, WARN: 2, DIP: 3, ENTRY: 4, CALM: 5, WAIT: 6 };
+const ORDER: Record<CallKind, number> = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, DIP: 4, ENTRY: 5, CALM: 6, WAIT: 7 };
 
 export function createLive(deps: LiveDeps) {
   const coins = new Map<string, Coin>();
@@ -77,14 +76,13 @@ export function createLive(deps: LiveDeps) {
   let lastSave = 0;
   let lastPriceOk = 0;
   /** Times of recent "worth a look" notifications — they are rationed. */
-  let chatter: number[] = [];
 
   function load(): Promise<void> {
     loaded ??= (async () => {
       const d = await chrome.storage.local.get([POSITIONS, CLOSED, LOG]);
       positions = (d[POSITIONS] as Record<string, Position> | undefined) ?? {};
       closed = (d[CLOSED] as ClosedPosition[] | undefined) ?? [];
-      log = (d[LOG] as AlertEntry[] | undefined) ?? [];
+      log = upgradeLog((d[LOG] as AlertEntry[] | undefined) ?? []);
       const s = (await chrome.storage.session.get(SESSION))[SESSION] as Array<{ a: string; s: LiveSeries; seen: Record<string, number> }> | undefined;
       for (const x of s ?? []) coins.set(x.a, { ...blank({ address: x.a, symbol: null, source: 'gem' }), s: x.s, seen: x.seen });
     })();
@@ -94,7 +92,7 @@ export function createLive(deps: LiveDeps) {
   function blank(f: Followed): Coin {
     return {
       ...f, s: { ticks: [], odd: null }, dex: null, jup: null, detailAt: 0, changedAt: 0, checkedAt: 0, checking: false, sell: null, sellAskedAt: 0,
-      call: { kind: 'WAIT', rule: 'wait', title: 'Waiting for the first price.', reasons: [] }, spell: { rule: '', since: 0 }, seen: {},
+      call: { kind: 'WAIT', rule: 'wait', title: 'Waiting for the first price.', reasons: [], events: [] }, since: {}, seen: {},
     };
   }
 
@@ -213,27 +211,22 @@ export function createLive(deps: LiveDeps) {
   }
 
   async function maybeAlert(c: Coin, now: number, mcap: number | null): Promise<void> {
-    const { kind, rule } = c.call;
-    if (c.spell.rule !== rule) c.spell = { rule, since: now };
-    if (!ALERTS.has(kind)) return;
-    const last = c.seen[rule];
-    const quiet = last !== undefined && now - last < LIVE.alertQuietMs;
-    if (!quiet && now - c.spell.since < LIVE.alertConfirmMs) return; // not confirmed yet
-    c.seen[rule] = now;
-    if (quiet) return;
-
-    const sym = c.symbol ?? `${c.address.slice(0, 4)}…`;
-    log.unshift({ id: `${c.address}-${now}`, address: c.address, symbol: c.symbol, kind, rule, title: c.call.title, at: now, mcap: mcap ?? 0, after: {} });
+    const events = c.call.events;
+    c.since = Object.fromEntries(events.map((e) => [e.rule, c.since[e.rule] ?? now]));
+    const fired = events.filter(({ rule }) => {
+      const last = c.seen[rule];
+      const quiet = last !== undefined && now - last < LIVE.alertQuietMs;
+      if (!quiet && now - c.since[rule] < LIVE.alertConfirmMs) return false; // not confirmed yet
+      c.seen[rule] = now;
+      return !quiet;
+    });
+    if (!fired.length) return;
+    for (const e of fired) log.unshift({ id: `${c.address}-${e.rule}-${now}`, address: c.address, symbol: c.symbol, kind: e.kind, rule: e.rule, title: e.why, at: now, mcap: mcap ?? 0, after: {} });
     log = log.slice(0, LIVE.logMax);
     await chrome.storage.local.set({ [LOG]: log });
-    const mine = c.source !== 'gem';
-    const good = kind === 'DIP' || kind === 'ENTRY';
-    if (good) {
-      chatter = chatter.filter((t) => now - t < 3_600_000);
-      if (chatter.length >= 6) return; // still in the list, just not on the desktop
-      chatter.push(now);
-    } else if (!mine) return; // the tracker has its own alerts for gems it follows
-    deps.notify(`${c.address}-${rule}`, `${CALL_META[kind].label}: ${sym}`, `${c.call.reasons.join(' ') || c.call.title} A rule, not advice. Click to open.`);
+    if (c.source === 'gem') return; // the tracker has its own alerts for gems it follows
+    const loud = fired.filter((e) => popsUp(e.rule));
+    if (loud.length) deps.notify(`${c.address}-${loud[0].rule}`, `${CALL_META[loud[0].kind].label}: ${c.symbol ?? `${c.address.slice(0, 4)}…`}`, `${loud.map((e) => e.why).join(' ')} Click to open.`);
   }
 
   async function save(now: number): Promise<void> {
@@ -362,7 +355,7 @@ export function createLive(deps: LiveDeps) {
     async setPosition(address: string, symbol: string | null, entryMcap: number, amountUsd: number | null): Promise<void> {
       await load();
       const old = positions[address];
-      positions[address] = { symbol: symbol ?? old?.symbol ?? null, entryMcap, amountUsd, at: old?.at ?? Date.now(), peakMcap: Math.max(entryMcap, old?.peakMcap ?? 0) };
+      positions[address] = { symbol: symbol ?? old?.symbol ?? null, entryMcap, amountUsd, at: old?.at ?? Date.now(), peakMcap: Math.max(entryMcap, old?.entryMcap === entryMcap ? old.peakMcap : 0) }; // a corrected entry starts its peak afresh
       await chrome.storage.local.set({ [POSITIONS]: positions });
       await refreshFollowed();
     },

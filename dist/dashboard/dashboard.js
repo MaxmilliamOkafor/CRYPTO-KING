@@ -124,7 +124,6 @@ var SIGNALS = {
   holdersLeavingPct: 8,
   holdersGrowingPct: 5,
   highWindowMs: 60 * 6e4,
-  collapsePct: 50,
   stopLossPct: 35,
   trailFromMultiple: 1.8,
   trailPct: 40,

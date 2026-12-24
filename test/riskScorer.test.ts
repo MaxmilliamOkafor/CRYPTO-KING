@@ -21,9 +21,9 @@ import { assessEarlyGem, computeGemPortfolio, heldThroughDip, stageForAge, type 
 import { assessFlow, holderPace, priceMove } from '../lib/activity.ts';
 import { isWalletAddress } from '../lib/ed25519.ts';
 import { ownTelegram, ownWebsite, ownX } from '../lib/socials.ts';
-import { judge, type LiveTick, type SignalContext } from '../lib/signals.ts';
+import { judge, popsUp, type LiveTick, type SignalContext } from '../lib/signals.ts';
 import { addTick, emptySeries, sparkline } from '../lib/liveSeries.ts';
-import { dueCheck, scoreAlerts, type AlertEntry } from '../lib/alertLog.ts';
+import { dueCheck, scoreAlerts, upgradeLog, type AlertEntry } from '../lib/alertLog.ts';
 import { parseMoney } from '../content/liveView.ts';
 import { deepestByMint } from '../lib/dexscreenerClient.ts';
 import { curveProgressFromLiquidity, parseJupToken, realBuyers, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
@@ -1627,25 +1627,38 @@ test('signals: danger is named, with its reason', () => {
   const ok = { passes: true };
   const rule = (s: LiveTick[], c: SignalContext = ok) => { const r = judge(s, c); return `${r.kind}:${r.rule}`; };
   assert.equal(rule(track(20)), 'CALM:calm');
-  assert.equal(rule(track(20, (t) => (t > 18 ? { devPct: 0.5 } : {}))), 'EXIT:dev-sold');
-  assert.equal(rule(track(20, (t) => (t > 18 ? { liquidity: 6_000 } : {}))), 'EXIT:liquidity', 'money out, price unchanged');
-  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 32_000, liquidity: 12_000 } : {}))).startsWith('EXIT'), false, 'liquidity falling WITH the price is not a pull');
-  assert.equal(rule(track(20, (t) => ({ holders: Math.round(300 - t * 2) }))), 'EXIT:holders');
-  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 20_000, liquidity: 9_000 } : {}))), 'EXIT:collapse');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { devPct: 0.5 } : {}))), 'WARN:dev-sold');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { liquidity: 6_000 } : {}))), 'WARN:liquidity', 'money out, price unchanged');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 32_000, liquidity: 12_000 } : {}))).startsWith('WARN'), false, 'liquidity falling WITH the price is not a pull');
+  assert.equal(rule(track(20, (t) => ({ holders: Math.round(300 - t * 2) }))), 'WARN:holders');
+  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 20_000, liquidity: 9_000 } : {}))), 'CALM:falling');
   assert.equal(rule(track(20, (t) => (t > 19 ? { mcap: null, liquidity: 0 } : {}))), 'EXIT:drained');
   assert.notEqual(rule(track(20, (t) => (t === 20 ? { mcap: null, liquidity: 0 } : {}))), 'EXIT:drained', 'one bad reading is not a rug');
-  assert.equal(rule(track(20, () => ({ sells: 80, buys: 30, netBuyers: -9 }))), 'WARN:pressure');
+  assert.equal(rule(track(20, () => ({ sells: 80, buys: 30, netBuyers: -9 }))), 'CALM:selling');
   assert.equal(judge([], ok).kind, 'WAIT');
 });
 
 test('signals: your own entry decides stop, trailing exit and profit', () => {
   const at = (entryMcap: number, peakMcap = 50_000) => { const r = judge(track(20), { passes: true, entryMcap, peakMcap }); return `${r.kind}:${r.rule}`; };
-  assert.equal(at(100_000), 'EXIT:stop');
+  assert.equal(at(100_000), 'LIMIT:stop');
   assert.equal(at(24_000), 'PROFIT:profit-2x');
   assert.equal(at(9_000), 'PROFIT:profit-5x');
-  assert.equal(at(40_000, 120_000), 'EXIT:trail', 'was 3x, now 1.25x');
+  assert.equal(at(40_000, 120_000), 'LIMIT:trail', 'was 3x, now 1.25x');
   assert.equal(at(45_000), 'CALM:calm');
   assert.match(judge(track(20), { passes: true, entryMcap: 25_000 }).reasons[0], /Selling 50%/);
+  // Bought after a fall from 100k to 50k: that high was never their profit.
+  const fell = track(20, (t) => ({ mcap: t < 5 ? 100_000 : 50_000, liquidity: t < 5 ? 21_000 : 15_000 }));
+  assert.notEqual(judge(fell, { passes: true, entryMcap: 50_000, peakMcap: 50_000 }).rule, 'trail');
+  // Two things at once: both are reported, neither hides the other's alert.
+  const both = judge(track(20, (t) => (t > 18 ? { devPct: 0.5 } : {})), { passes: true, entryMcap: 100_000 });
+  assert.deepEqual(both.events.map((e) => e.rule), ['stop', 'dev-sold']);
+});
+
+test('signals: only facts and your own lines may pop up, patterns never do', () => {
+  for (const r of ['drained', 'dev-sold', 'liquidity', 'stop', 'trail', 'profit-2x']) assert.ok(popsUp(r), r);
+  for (const r of ['entry', 'dip', 'holders', 'falling', 'selling', 'calm']) assert.ok(!popsUp(r), r);
+  const old = (kind: 'EXIT' | 'WARN', rule: string): AlertEntry => ({ id: rule, address: 'A', symbol: 'A', kind, rule, title: '', at: 0, mcap: 10, after: {} });
+  assert.deepEqual(upgradeLog([old('EXIT', 'stop'), old('EXIT', 'dev-sold'), old('EXIT', 'collapse'), old('WARN', 'pressure'), old('EXIT', 'drained')]).map((e) => `${e.kind}:${e.rule}`), ['LIMIT:stop', 'WARN:dev-sold', 'EXIT:drained']);
 });
 
 test('signals: entry and dip calls need a passed check, real buyers and staying holders', () => {

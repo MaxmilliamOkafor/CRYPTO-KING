@@ -360,9 +360,9 @@ await page.waitForTimeout(3000);
 const dexRate = ((await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length)) - dexBefore) / ((Date.now() - t0) / 1000);
 if (process.env.CK_SHOTS) { fs.mkdirSync(process.env.CK_SHOTS, { recursive: true }); await page.setViewportSize({ width: 1100, height: 900 }); await page.screenshot({ path: path.join(process.env.CK_SHOTS, '0-live.png') }); }
 await sw.evaluate(() => { globalThis.__sc.g2 = 820_000; });
-const live2 = await board(/PROFIT ZONE/);
+const live2 = await board(/PROFIT TARGET/);
 await sw.evaluate(() => { globalThis.__sc.g2dev = 0.5; });
-const live3 = await board(/ago \| 🔴 EXIT WARNING \| GEM2[^|]*\|[^|]*dev is selling/, 50);
+const live3 = await board(/ago \| 🟠 HEADS UP \| GEM2[^|]*\|[^|]*dev is selling/, 50);
 if (process.env.CK_SHOTS) await page.screenshot({ path: path.join(process.env.CK_SHOTS, '0-live-exit.png') });
 await clickTab('picks');
 await page.waitForTimeout(1500);
@@ -422,8 +422,8 @@ for (const site of ['gmgn.ai', 'pump.fun', 'dextools.io']) {
 check(/Bought at \| ?|Bought at/.test(live0) && /\+50\.0%/.test(live0) && /\$100 →/.test(live0), 'live board shows your own profit from the entry you typed');
 check(/713\.0k/.test(live1) && lag > 5 && lag < 4000, 'a price change reaches the board within seconds');
 check(dexRate > 0.7 && dexRate < 1.4, `prices are checked about once a second (${dexRate.toFixed(2)}/s)`);
-check(/PROFIT ZONE/.test(live2) && /Selling 49% would return/.test(live2), 'doubling your money shows the profit zone');
-check(/EXIT WARNING/.test(live3) && /The dev is selling: down from 4\.0% to 0\.5%/.test(live3), 'the dev selling raises an exit alert, over the profit zone');
+check(/PROFIT TARGET/.test(live2) && /Selling 49% would return/.test(live2), 'doubling your money shows the profit target');
+check(/HEADS UP/.test(live3) && /The dev is selling: down from 4\.0% to 0\.5%/.test(live3), 'the dev selling is reported, ahead of the profit target');
 check(idle1 === idle0, 'the live feed stops when nobody is looking');
 check(sold.ok && sold.view.closed[0]?.symbol === 'GEM2' && sold.view.closed[0].exitMcap === 820_000, 'a finished position is kept with its result');
 const syms = radar.ok ? radar.rows.map((r) => r.symbol) : [];

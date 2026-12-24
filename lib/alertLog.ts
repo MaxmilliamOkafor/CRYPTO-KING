@@ -24,6 +24,13 @@ export interface AlertEntry {
 
 const isWarning = (k: CallKind) => k === 'EXIT' || k === 'WARN';
 
+/** 3.2.0 logged stops and holder losses as EXIT, and two alerts that no longer exist. */
+export function upgradeLog(log: AlertEntry[]): AlertEntry[] {
+  return log
+    .filter((e) => e.rule !== 'pressure' && e.rule !== 'collapse')
+    .map((e) => (e.kind !== 'EXIT' || e.rule === 'drained' ? e : { ...e, kind: e.rule === 'stop' || e.rule === 'trail' ? ('LIMIT' as const) : ('WARN' as const) }));
+}
+
 /** Which check is due for this entry now, if any. Late ones are given up on. */
 export function dueCheck(e: AlertEntry, now: number, mins: readonly number[] = LIVE.checkAfterMinutes): { min: number; missed: boolean } | null {
   for (const m of mins) {

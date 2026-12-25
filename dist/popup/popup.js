@@ -1,14 +1,17 @@
 // config.ts
 var LIVE_FEED = {
   enabled: true,
-  /** Panel refresh / sweep interval. Each sweep pulls the ~30 newest launches
-   *  (about 45 a minute are created) and re-checks up to 198 watched ones in
-   *  two batched requests, so nothing is missed and the free limit holds. */
-  pollIntervalMs: 1e4,
+  /** Panel refresh / sweep interval. Each sweep pulls the 30 newest launches
+   *  (they span about 40 seconds, so none slips through) and re-measures up to
+   *  198 watched ones. ~40 requests a minute, split over Jupiter's two free
+   *  hosts, which allow about 60 and 30. */
+  pollIntervalMs: 5e3,
   /** Drop coins older than this many minutes from the feed (keep it "fresh launches"). */
   maxAgeMinutes: 180,
   /** Feed cache size. */
-  maxRows: 60,
+  maxRows: 120,
+  /** Newest launches always listed, however little they have shown yet. */
+  newestRows: 60,
   /**
    * Desktop notification when a fresh launch scans at or below notifyMaxScore
    * (with the on-chain authority checks actually completed). Framed as "lower
@@ -39,52 +42,58 @@ var ACTIVITY = {
   fakeMaxPeople: 4,
   realMinPeople: 15
 };
-var LONG_HOLD = {
+var EARLY_GEM = {
   enabled: true,
-  /** Younger than this = inside the rug/abandon window — can't judge durability. */
-  minAgeDays: 3,
-  /** Above this market cap the coin is already "discovered" — tier LATE. */
-  lateMcapUsd: 25e7,
-  /** "Still early" strength shown below this cap. */
-  earlyMcapUsd: 1e7,
-  /** Score thresholds for tiers. */
-  candidateScore: 70,
-  watchScore: 50,
-  /** Hard disqualifiers (any one → NOT A HOLD). */
-  maxLargestWalletPct: 8,
+  /** Only coins at or below this market cap are spotted — "early" means early. */
+  maxSpotMcapUsd: 3e5,
+  /** Lite (feed) score needed before spending a full background check. */
+  prelimMinScore: 40,
+  /** Full-scan score needed to be added to the tracker. */
+  spotMinScore: 55,
+  /** Verdict cut-offs. */
+  strongScore: 65,
+  promisingScore: 45,
+  /** Full checks of new launches per feed sweep (run in the background). */
+  fullChecksPerSweep: 1,
+  /** Max coins followed at once (oldest dropped ones fall off first). */
+  maxTracked: 40,
+  /** Re-check cadence by stage (minutes). */
+  recheckMinutes: { SEED: 5, SPROUT: 20, ROOTED: 60, DROPPED: 360 },
+  /** Coins re-checked per tick (keeps the shared RPC budget sane). */
+  checksPerTick: 6,
+  /** Disqualifiers at launch. */
+  /** Below this many holders, how the supply is spread says nothing yet. */
+  /** Nothing passes before this age: bots buy the first seconds of everything,
+   *  and scores were only ever tested from 3 minutes on. */
+  minAgeToPassMinutes: 2.5,
+  /** Graduated faster than this = bought up by bots or insiders. */
+  instantGraduationMinutes: 2,
+  /** Our own measurements must span this long before they count as a trend. */
+  minTrendMinutes: 9,
+  /** Lost this share of its holders on day one = people are getting out. */
+  maxHolderLossPct: 15,
+  /** Down this much in 24h can still pass, but never as STRONG. */
+  fallingPct: 30,
+  /** A coin whose creator opened the pool themselves can't pass this young
+   *  unless its liquidity is PROVEN locked: of 49 such launches with 40+
+   *  holders at 3 minutes, 26 were drained by minute 10 (launchpads: 3 of 35). */
+  ownPoolRiskHours: 24,
+  minHoldersForSpread: 25,
+  maxInsiderPct: 20,
+  // supply held by wallets RugCheck's funding graph flags as insiders
   maxDevPct: 5,
+  maxLargestWalletPct: 8,
   maxTop10Pct: 38,
-  /** Close below this share of the all-time high WITH lower lows = death spiral. */
-  deathSpiralAthShare: 0.1,
-  /** Radar sweep: how often, and how many candidates get a full deep check
-   *  (full scan + price history + holders) per sweep. Everything else gets a
-   *  cheap quick screen (DexScreener, 30 coins per request). */
-  radarEveryMinutes: 1,
-  // CONSTANT: a tick every minute, panel open or not
-  radarDeepChecksPerSweep: 4,
-  // ×60/h = 240 deep checks/hour within free API limits
-  /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
-   *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
-   *  by early conviction, 3+ days by the long-hold screen. */
-  radarMinAgeDays: 1 / 24,
-  // from 1 hour: before that nobody can tell bots from people
-  /** Watched coins re-screened per tick (99 per request). */
-  radarScreenPerTick: 200,
-  radarMaxAgeDays: 21,
-  /** Low on purpose: early gems sit at $12–30k with ~$5k in the pool. (💎 still
-   *  needs $7.5k; below it a sale moves the price too much.) */
-  radarMinLiquidityUsd: 5e3,
-  radarMinMcapUsd: 12e3,
-  radarMaxMcapUsd: 5e6,
-  /** Keep this many coins in the radar list (deep-checked + quick-screened). */
-  radarMaxRows: 80,
-  /** Launches the live feed has seen are remembered (newest N) and revisited
-   *  once they're old enough — the best source of young survivors. */
-  seenLaunchesMax: 4e3,
-  /** Re-assess a radar coin after this long. */
-  reassessHours: 6,
-  /** Outcome checks for the long-hold report card. */
-  ledgerCheckDays: [7, 30]
+  /** Holder growth benchmarks (new holders per hour) from early-winner data. */
+  strongHoldersPerHour: 50,
+  okHoldersPerHour: 15,
+  /** Multiples since first sight that trigger a milestone alert. */
+  multipleMilestones: [2, 5, 10, 25, 100],
+  /** "If you'd bought every pick at first sight" horizons (days). */
+  reportHorizonsDays: [1, 7, 30],
+  /** Keep following DROPPED coins (price only) this long, so the report
+   *  includes the losers too — otherwise it would be survivorship bias. */
+  followDroppedDays: 31
 };
 var CACHE_TTL_MS = 5 * 6e4;
 var LIMITS = {
@@ -132,6 +141,8 @@ var LIVE_STATE = {
   deadDropPct: -70,
   /** Price change ≤ this % (1h or 6h) = actively dumping. */
   dumpingDropPct: -30,
+  /** Price change ≤ this % in 5 minutes: the hourly figure can still look fine. */
+  dumpingDrop5mPct: -30,
   /** Sells > buys × this (1h) = holders exiting. */
   sellDominanceRatio: 1.8,
   /** Minimum 1h transactions before buy/sell flow is meaningful. */
@@ -149,6 +160,8 @@ var KING_GRADE = {
     // active mint/freeze auth, trap extension, honeypot, deployer-held LP
     highRisk: 15,
     // riskScore ≥ 60
+    rejected: 30,
+    // under 3 days old and rejected by the early check
     onBondingCurve: 40,
     // dev/insiders can dump any second
     partialData: 50,
@@ -289,6 +302,16 @@ function assessExitReality(market, mint, t = EXIT_REALITY) {
   return { maxGentleUsd, maxToleratedUsd, refPositionImpactPct, transferFeePct: feePct, note };
 }
 
+// lib/youth.ts
+var SETTLE_HOURS = 12;
+var TOO_NEW_META = { label: "\u23F3 TOO NEW", color: "#6b2a2a", textColor: "#ffd9d9" };
+function youth(ageMinutes) {
+  if (ageMinutes === null || ageMinutes >= SETTLE_HOURS * 60) return null;
+  const age2 = ageMinutes < 60 ? `${Math.max(1, Math.round(ageMinutes))} min old` : `${(ageMinutes / 60).toFixed(1)}h old`;
+  return ageMinutes < 180 ? { ceiling: 15, headline: `Only ${age2}. We followed 206 coins this young for a day: 95% lost over 80% and none went up.` } : { ceiling: 35, headline: `Only ${age2}. Of the 8 coins this age we followed for a day, 4 lost half or more and 2 lost over 80%. Wait until it is ${SETTLE_HOURS} hours old.` };
+}
+var settled = (ageHours) => ageHours !== null && ageHours >= SETTLE_HOURS;
+
 // lib/activity.ts
 function assessFlow(volume24h, liquidity, a, t = ACTIVITY) {
   const volLiq = volume24h !== null && liquidity ? volume24h / liquidity : null;
@@ -305,6 +328,12 @@ function assessFlow(volume24h, liquidity, a, t = ACTIVITY) {
   }
   if (people === null) return { verdict: "unknown", volLiq, note: null };
   return people >= t.realMinPeople ? { verdict: "real", volLiq, note: null } : { verdict: "thin", volLiq, note: null };
+}
+function holderPace(holderCount, ageHours, a) {
+  if (holderCount === null) return null;
+  if (ageHours !== null && ageHours < 1) return holderCount / Math.max(ageHours, 1 / 12);
+  const added = (change) => change == null || change <= -100 ? null : holderCount - holderCount / (1 + change / 100);
+  return added(a?.holderChange1h);
 }
 
 // lib/liveState.ts
@@ -327,6 +356,8 @@ function assessLiveState(market, t = LIVE_STATE) {
     reasons.push(`Price down ${Math.abs(Math.round(h6))}% in 6h \u2014 collapse in progress/complete.`);
   }
   if (dead) return { state: "DEAD", reasons };
+  const m5 = market.priceChange5m ?? null;
+  if (m5 !== null && m5 <= t.dumpingDrop5mPct) reasons.push(`Price down ${Math.abs(Math.round(m5))}% in the last 5 minutes \u2014 falling fast.`);
   if (h1 !== null && h1 <= t.dumpingDropPct) {
     reasons.push(`Price down ${Math.abs(Math.round(h1))}% in the last hour \u2014 actively dumping.`);
   }
@@ -347,6 +378,295 @@ var LIVE_STATE_META = {
   HEALTHY: { label: "no collapse detected", color: "#2e5a3c", textColor: "#c9f0d4" },
   UNKNOWN: { label: "momentum unknown", color: "#3a3f4c", textColor: "#e6e8ee" }
 };
+
+// lib/socials.ts
+var hasOwnXAccount = (url) => Boolean(url) && !/\/status\//.test(url);
+
+// lib/capCurve.ts
+function capCurve(raw, ceiling) {
+  if (ceiling >= 100) return raw;
+  const knee = ceiling * 0.7;
+  if (raw <= knee) return raw;
+  return knee + (ceiling - knee) * ((Math.min(raw, 100) - knee) / (100 - knee));
+}
+
+// lib/earlyGem.ts
+var acc = (max) => ({ score: 0, max, good: [], bad: [], unknown: [] });
+function stageForAge(ageHours) {
+  if (ageHours === null || ageHours < 24) return "SEED";
+  return ageHours < 72 ? "SPROUT" : "ROOTED";
+}
+function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
+  const dq = [];
+  let softOnly = true;
+  const hard = (msg) => {
+    dq.push(msg);
+    softOnly = false;
+  };
+  const m = a.mint;
+  const L = a.launch;
+  const onCurve = L?.bondingCurveComplete === false;
+  const mcap = a.market?.marketCapEur ?? null;
+  const liq = a.market?.liquidityEur ?? null;
+  if (m?.mintAuthorityActive === true) hard("Mint authority active \u2014 supply can be inflated.");
+  if (m?.freezeAuthorityActive === true) hard("Freeze authority active \u2014 wallets can be frozen.");
+  if (m?.permanentDelegateActive || m?.nonTransferable || m?.defaultAccountFrozen || m?.transferHookActive) {
+    hard("Token-2022 trap extension present.");
+  }
+  if (a.market?.sellSimulation?.ok === false) hard("Simulated sell fails \u2014 honeypot.");
+  if (a.audit?.rugged === true) hard("Marked as RUGGED by RugCheck.");
+  const bundled = a.holders?.bundledLaunchPct ?? null;
+  if (bundled !== null && bundled > t.maxInsiderPct) hard(`Insider-linked wallets hold ${bundled.toFixed(0)}% \u2014 a bundled launch.`);
+  const lp = a.market?.lpStatus ?? "unknown";
+  if (!onCurve && (lp === "unlocked" || lp === "deployer_held")) hard("Liquidity can be pulled (LP not burned/locked).");
+  if (a.ownPool === true && lp === "unknown" && (a.identity.ageMinutes ?? 0) < t.ownPoolRiskHours * 60) {
+    dq.push("Not from a launchpad: the dev opened this pool and can pull the money out. Click for the full check to see if it is locked.");
+  }
+  if (L?.bannedOnPlatform === true) hard("Banned on its own launchpad.");
+  const farmer = risk.reasons.some((r) => /^Serial launcher/.test(r.text));
+  const dev = a.holders?.devHoldsPct ?? null;
+  if (dev !== null && dev > t.maxDevPct) hard(`Dev holds ${dev.toFixed(1)}% \u2014 they'd be selling into your hold.`);
+  const whale = a.holders?.largestNonLpWalletPct ?? null;
+  if (whale !== null && whale > t.maxLargestWalletPct) hard(`One wallet already holds ${whale.toFixed(1)}%.`);
+  const top10 = a.holders?.top10Pct ?? null;
+  if (top10 !== null && top10 > t.maxTop10Pct) hard(`Top 10 wallets hold ${top10.toFixed(0)}% \u2014 snipers/insiders own it.`);
+  if (a.suspicious === true) hard("Flagged as suspicious by Jupiter.");
+  if (L?.mayhem === true) {
+    hard("pump.fun's Mayhem bot holds half the supply and is moving the price \u2014 the market cap isn't real demand yet.");
+  }
+  const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
+  if (flow.verdict === "fake") hard(flow.note);
+  const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
+  const span2 = x.history.length ? (x.now ?? Date.now()) - x.history[0].at : 0;
+  const trend = span2 >= t.minTrendMinutes * 6e4;
+  const fromPeak = trend && peak > 0 && mcap !== null ? mcap / peak : null;
+  const live = assessLiveState(a.market);
+  if (live.state === "DEAD") hard(`Already rugged/dead \u2014 ${live.reasons[0] ?? "market collapsed."}`);
+  if (live.state === "DUMPING") dq.push(`Dumping right now \u2014 ${live.reasons[0] ?? "falling hard."}`);
+  const ageHours = a.identity.ageMinutes !== null ? a.identity.ageMinutes / 60 : null;
+  const holders = a.holders?.holderCount ?? null;
+  const act = a.activity ?? null;
+  const cm = acc(25);
+  const so = a.socials;
+  const has = { site: Boolean(so?.website), x: hasOwnXAccount(so?.twitter), tg: Boolean(so?.telegram) };
+  if (has.site) cm.score += 6;
+  if (has.x) cm.score += 5;
+  if (has.tg) cm.score += 4;
+  if (has.site && has.x && has.tg) cm.good.push("Website, X and Telegram \u2014 a team that intends to stay.");
+  else if (has.site && has.x) cm.good.push("Has a website and X.");
+  else if (!has.site && !has.x && !has.tg) cm.bad.push("No website, X or Telegram of its own \u2014 nowhere for a community to form.");
+  else cm.bad.push(`Missing ${[!has.site && "website", !has.x && "X", !has.tg && "Telegram"].filter(Boolean).join(", ")}.`);
+  if (so?.twitter && !has.x) cm.bad.push("Its X link is just somebody's post, not an account run by this coin.");
+  if (holders === null) cm.unknown.push("holder count");
+  else {
+    cm.score += holders >= 1e3 ? 10 : holders >= 500 ? 8 : holders >= 250 ? 6 : holders >= 100 ? 4 : holders >= 40 ? 2 : 0;
+    if (holders >= 250) cm.good.unshift(`${holders.toLocaleString("en-US")} holders.`);
+    else if (holders < 40) cm.bad.push(`Only ${holders} holders so far.`);
+  }
+  const fl = acc(30);
+  const tooFew = holders !== null && holders < t.minHoldersForSpread;
+  if (top10 === null || tooFew) fl.unknown.push("top-10 concentration");
+  else {
+    fl.score += top10 <= 15 ? 11 : top10 <= 20 ? 9 : top10 <= 25 ? 6 : top10 <= 30 ? 3 : 0;
+    (top10 <= 22 ? fl.good : fl.bad).push(`Top 10 wallets hold ${top10.toFixed(1)}% (pool excluded).`);
+  }
+  if (whale === null) fl.unknown.push("largest single wallet (full check)");
+  else fl.score += whale <= 3 ? 7 : whale <= 4 ? 5 : whale <= 6 ? 2 : 0;
+  if (dev === null || tooFew) fl.unknown.push("dev holdings");
+  else {
+    fl.score += dev <= 0.5 ? 6 : dev <= 2 ? 4 : dev <= t.maxDevPct ? 2 : 0;
+    if (dev <= 0.5) fl.good.push("Dev holds almost nothing \u2014 no team bag over your head.");
+  }
+  const d = a.deployer;
+  if (d?.viaService) fl.unknown.push("dev's launch history (made with a launch service, so the real dev is hidden)");
+  else if (d?.priorLaunches == null) fl.unknown.push("dev's launch history");
+  else if (d.priorLaunches === 0) {
+    fl.score += 4;
+    fl.good.push("Dev's first coin \u2014 not a launch farm.");
+  } else if ((d.graduatedLaunches ?? 0) / d.priorLaunches >= 0.3) {
+    fl.score += 6;
+    fl.good.push(`Dev has a track record \u2014 ${d.graduatedLaunches} of ${d.priorLaunches} earlier coins graduated.`);
+  } else fl.bad.push(`Dev launched ${d.priorLaunches.toLocaleString("en-US")} coins before; ${d.graduatedLaunches ?? 0} graduated.`);
+  if (a.market?.pricedIn) fl.bad.push(`Its pool is priced in ${a.market.pricedIn}, not SOL: if ${a.market.pricedIn} falls, this coin falls with it.`);
+  const mo = acc(30);
+  const prog = L?.curveProgressPct ?? null;
+  if (L?.bondingCurveComplete === true) {
+    const took = L.graduatedAfterMinutes ?? null;
+    if (took !== null && took < t.instantGraduationMinutes) {
+      mo.bad.push(`Filled its whole bonding curve in ${took < 1 ? `${Math.max(1, Math.round(took * 60))} seconds` : `${took.toFixed(1)} minutes`}: that is bots or insiders, not a crowd.`);
+    } else {
+      mo.score += 8;
+      mo.good.push("Graduated off its bonding curve.");
+    }
+  } else if (prog === null) mo.unknown.push("curve progress");
+  else {
+    mo.score += prog >= 60 ? 7 : prog >= 35 ? 5 : prog >= 15 ? 3 : prog >= 6 ? 1 : 0;
+    if (prog >= 35) mo.good.push(`${prog.toFixed(0)}% of the way to graduating${ageHours !== null ? ` after ${fmtAge(ageHours)}` : ""}.`);
+    else if (prog < 6 && ageHours !== null && ageHours > 0.25) mo.bad.push(`Stalling \u2014 ${prog.toFixed(0)}% of the curve after ${fmtAge(ageHours)}.`);
+  }
+  const people = act?.organicBuyers1h ?? null;
+  const net = act?.netBuyers1h ?? null;
+  if (people === null) {
+    mo.unknown.push("real buyers (bots excluded)");
+    if (net !== null) {
+      mo.score += net >= 100 ? 8 : net >= 40 ? 6 : net >= 15 ? 4 : net >= 5 ? 1 : 0;
+      if (net >= 40) mo.good.push(`${net.toLocaleString("en-US")} more wallets buying than selling this hour.`);
+      else if (net < 5 && ageHours !== null && ageHours > 0.08) mo.bad.push("Almost nobody is buying and holding it.");
+    }
+  } else {
+    mo.score += people >= 25 ? 10 : people >= 12 ? 8 : people >= 5 ? 5 : people >= 2 ? 2 : 0;
+    if (people >= 12) mo.good.push(`${people} real people (not bots) bought in the last hour.`);
+    else if (people === 0) mo.bad.push("No real buyers in the last hour.");
+  }
+  const pace = holderPace(holders, ageHours, act);
+  if (pace === null) mo.unknown.push("holder growth");
+  else {
+    mo.score += pace >= t.strongHoldersPerHour * 4 ? 8 : pace >= t.strongHoldersPerHour ? 6 : pace >= t.okHoldersPerHour ? 3 : pace > 0 ? 1 : 0;
+    if (pace >= t.strongHoldersPerHour)
+      mo.good.push(
+        ageHours !== null && ageHours < 0.5 && holders !== null ? `${holders.toLocaleString("en-US")} holders in its first ${Math.max(1, Math.round(ageHours * 60))} min.` : `Gaining about ${Math.round(pace).toLocaleString("en-US")} holders an hour.`
+      );
+    else if (pace < 0) mo.bad.push("Losing holders this hour.");
+  }
+  const buys = a.market?.buys1h ?? null;
+  const sells = a.market?.sells1h ?? null;
+  if (buys !== null && sells !== null && buys + sells >= 10) {
+    if (buys >= sells) mo.score += 4;
+    else if (sells > buys * 1.3) mo.bad.push(`More selling than buying this hour (${sells} vs ${buys}).`);
+  }
+  const cv = acc(15);
+  const ch24 = act?.holderChange24h ?? null;
+  if (ageHours !== null && ageHours >= 24 && ch24 !== null) {
+    cv.score += ch24 >= 20 ? 6 : ch24 >= 5 ? 4 : ch24 >= 0 ? 2 : 0;
+    if (ch24 >= 5) cv.good.push(`Holders up ${ch24.toFixed(0)}% in 24h.`);
+    else if (ch24 < -3) cv.bad.push(`Holders down ${Math.abs(ch24).toFixed(0)}% in 24h \u2014 people are leaving.`);
+  } else if (trend && holders !== null && x.history[0].holders) {
+    const first = x.history[0].holders;
+    const grew = (holders / first - 1) * 100;
+    cv.score += grew >= 20 ? 6 : grew >= 5 ? 4 : grew >= 0 ? 2 : 0;
+    const over = fmtAge(span2 / 36e5);
+    if (grew >= 5) cv.good.push(`Still growing: ${first.toLocaleString("en-US")} \u2192 ${holders.toLocaleString("en-US")} holders over ${over}.`);
+    else if (grew < -3) {
+      const msg = `Holders leaving: ${first.toLocaleString("en-US")} \u2192 ${holders.toLocaleString("en-US")} over ${over}.`;
+      cv.bad.push(msg);
+      if (grew <= -t.maxHolderLossPct) dq.push(msg);
+    }
+  } else cv.unknown.push("holder trend");
+  const held = heldThroughDip(x.history);
+  if (held === null) cv.unknown.push("reaction to its first dip");
+  else if (held) {
+    cv.score += 5;
+    cv.good.push("Holders stayed through a 25%+ dip \u2014 they didn't panic.");
+  } else cv.bad.push("Holders sold out on the first dip.");
+  if (fromPeak === null) cv.unknown.push("trend since first sight");
+  else if (fromPeak >= 0.6) cv.score += 4;
+  else if (fromPeak >= 0.4) cv.score += 1;
+  else cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below the best level we saw.`);
+  const parts = [
+    ["community", "Community", cm],
+    ["fairLaunch", "Fair launch", fl],
+    ["momentum", "Real momentum", mo],
+    ["conviction", "Holder conviction", cv]
+  ];
+  const pillars = parts.map(([key, label, p]) => ({
+    key,
+    label,
+    score: Math.min(p.max, Math.max(0, p.score)),
+    max: p.max,
+    good: p.good,
+    bad: p.bad,
+    unknown: p.unknown
+  }));
+  const falling = (a.market?.priceChange24h ?? 0) <= -t.fallingPct;
+  const tooNew = ageHours !== null && ageHours * 60 < t.minAgeToPassMinutes;
+  const total = pillars.reduce((s, p) => s + p.score, 0);
+  const raw = tooNew ? Math.min(total, t.promisingScore - 1) : total;
+  const young = youth(a.identity.ageMinutes);
+  const limit = Math.min(young?.ceiling ?? (ageHours === null ? 35 : 100), dq.length > 0 ? 30 : 100);
+  const score = Math.round(capCurve(raw, limit));
+  const coreVerified = m?.mintAuthorityActive === false && m?.freezeAuthorityActive === false && top10 !== null && whale !== null;
+  let verdict;
+  if (risk.insufficientData) verdict = "NO_DATA";
+  else if (dq.length > 0) verdict = "REJECT";
+  else if (raw >= t.promisingScore && !settled(ageHours)) verdict = "TOO_NEW";
+  else if (score >= t.strongScore && coreVerified && !farmer && !falling) verdict = "STRONG";
+  else if (score >= t.promisingScore) verdict = "PROMISING";
+  else verdict = "WEAK";
+  return {
+    stage: stageForAge(ageHours),
+    verdict,
+    score: verdict === "NO_DATA" ? null : score,
+    raw: verdict === "NO_DATA" ? null : raw,
+    pillars,
+    disqualifiers: dq,
+    hardBreak: dq.length > 0 && !softOnly,
+    // Evidence of people first — it's what the one-line summary shows.
+    strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
+    concerns: [...young ? [young.headline] : ageHours === null ? ["Its age is not known, so it cannot pass."] : [], ...tooNew ? ["Under 3 minutes old \u2014 the first buyers are mostly bots. Re-measured shortly."] : [], ...falling ? [`Down ${Math.abs(Math.round(a.market?.priceChange24h ?? 0))}% in 24h \u2014 wait for it to hold a level.`] : [], ...pillars.flatMap((p) => p.bad)],
+    unverified: pillars.flatMap((p) => p.unknown),
+    ageHours,
+    curveProgressPct: prog
+  };
+}
+function heldThroughDip(h) {
+  let peakMcap = 0;
+  let peakHolders = null;
+  for (const s of h) {
+    if (s.mcap === null) continue;
+    if (s.mcap > peakMcap) {
+      peakMcap = s.mcap;
+      peakHolders = s.holders;
+      continue;
+    }
+    if (s.mcap <= peakMcap * 0.75 && peakHolders !== null && s.holders !== null) {
+      return s.holders >= peakHolders * 0.97;
+    }
+  }
+  return null;
+}
+function fmtAge(h) {
+  return h < 1 ? `${Math.round(h * 60)} min` : h < 48 ? `${h.toFixed(1)}h` : `${Math.floor(h / 24)} days`;
+}
+
+// lib/locks.ts
+var LOCK_LIMITS = { devPct: 2, walletPct: 5, top10Pct: 25, insiderPct: 10, taxBps: 0 };
+var not = (v) => v == null ? null : !v;
+var atMost = (v, max) => v == null ? null : v <= max;
+var pct = (v) => v == null ? "not known" : `${v.toFixed(1)}%`;
+var all = (...v) => v.includes(false) ? false : v.includes(null) ? null : true;
+function checkLocks(a, t = LOCK_LIMITS) {
+  const m = a.mint;
+  const h = a.holders;
+  const lp = a.market?.lpStatus ?? "unknown";
+  const onCurve = a.launch?.bondingCurveComplete === false;
+  const age2 = a.identity.ageMinutes;
+  return [
+    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up." },
+    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up." },
+    {
+      label: "The pool\u2019s money is locked",
+      shut: onCurve ? null : lp === "burned" || lp === "locked" ? true : lp === "unknown" ? null : false,
+      note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : lp === "burned" ? "Burned: gone for good." : lp === "locked" ? "Held by a locker. Some locks run out." : lp === "unknown" ? "Could not be checked." : "The pool can be emptied."
+    },
+    {
+      label: "No trap code or sales tax",
+      shut: all(
+        not(m?.permanentDelegateActive),
+        not(m?.transferHookActive),
+        not(m?.defaultAccountFrozen),
+        not(m?.nonTransferable),
+        m == null || m.permanentDelegateActive == null ? null : (m.transferFeeBps ?? 0) <= t.taxBps
+      ),
+      note: "Nothing in the token can seize, block or tax your coins."
+    },
+    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found." },
+    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct(h?.devHoldsPct)} (limit ${t.devPct}%).` },
+    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).` },
+    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct(h?.top10Pct)} (limit ${t.top10Pct}%).` },
+    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).` },
+    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age2 === null ? null : settled(age2 / 60), note: "Nearly all coins younger than this die." }
+  ];
+}
 
 // lib/gemCriteria.ts
 function gemBackgroundCheck(a, risk, quality) {
@@ -389,6 +709,15 @@ function gemBackgroundCheck(a, risk, quality) {
   if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push("Dev is a serial launcher of coins that never graduate.");
   const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
   if (flow.verdict === "fake") blockers.push(flow.note);
+  const young = youth(a.identity.ageMinutes);
+  if (young) blockers.push(young.headline);
+  else if (a.identity.ageMinutes === null) blockers.push("Its age is not known.");
+  else if (a.identity.ageMinutes < 3 * 1440) {
+    const e = assessEarlyGem(a, risk, { history: a.seen ?? [] });
+    if (e.verdict !== "STRONG") blockers.push(e.disqualifiers[0] ?? `Under 3 days old and its early score is only ${e.score ?? 0}%.`);
+  }
+  const lock = checkLocks(a).find((l) => l.shut !== true);
+  if (lock) blockers.push(`${lock.shut === false ? "Not locked" : "Not confirmed"}: ${lock.label.toLowerCase()}.`);
   const people = a.activity?.organicBuyers24h ?? null;
   if (people === null) blockers.push("Real buyers (bots excluded) not known yet.");
   else if (people < GEM_CRITERIA.minRealBuyers24h) blockers.push(`Only ${people} real buyer${people === 1 ? "" : "s"} in 24h (needs ${GEM_CRITERIA.minRealBuyers24h}+).`);
@@ -434,7 +763,7 @@ function gemBackgroundCheck(a, risk, quality) {
 var known = (v) => v !== null && v !== void 0;
 function computeKingGrade(a, risk, quality) {
   if (risk.insufficientData) {
-    return { grade: null, label: "NO DATA", caps: [], parts: { safety: 0, quality: 0, coveragePct: 0 } };
+    return { grade: null, label: "NO DATA", tooNew: null, caps: [], parts: { safety: 0, quality: 0, coveragePct: 0 } };
   }
   const checks = [
     known(a.mint?.mintAuthorityActive),
@@ -473,20 +802,21 @@ function computeKingGrade(a, risk, quality) {
   if (a.launch?.bondingCurveComplete === false) {
     applyCap(KING_GRADE.caps.onBondingCurve, "still on the bonding curve \u2014 dev can dump any second.");
   }
+  const young = youth(a.identity.ageMinutes);
+  if (young) applyCap(young.ceiling, young.headline);
+  else if (a.identity.ageMinutes === null) applyCap(KING_GRADE.caps.partialData, "its age is not known.");
+  const early = (a.identity.ageMinutes ?? Infinity) < 3 * 1440 ? assessEarlyGem(a, risk, { history: a.seen ?? [] }) : null;
+  if (!young && early?.disqualifiers[0]) applyCap(KING_GRADE.caps.rejected, early.disqualifiers[0]);
   if (!known(a.holders?.largestNonLpWalletPct) || a.market === null || a.market.lpStatus === "unknown") {
     applyCap(KING_GRADE.caps.partialData, "holders/LP not verified yet \u2014 run the full scan.");
   }
   if (!gemBackgroundCheck(a, risk, quality).gem) {
     applyCap(KING_GRADE.caps.noGemPass, "80%+ is reserved for coins that pass the full background check.");
   }
-  const grade = Math.round(Math.max(0, capCurve(raw, ceiling)));
-  return { grade, label: gradeLabel(grade), caps, parts: { safety, quality: quality.qualityScore, coveragePct } };
-}
-function capCurve(raw, ceiling) {
-  if (ceiling >= 100) return raw;
-  const knee = ceiling * 0.7;
-  if (raw <= knee) return raw;
-  return knee + (ceiling - knee) * ((Math.min(raw, 100) - knee) / (100 - knee));
+  const own = Math.round(Math.max(0, capCurve(raw, ceiling)));
+  const grade = early?.score != null ? Math.min(own, early.score) : own;
+  const waiting = young !== null && !confirmedTrap && risk.riskScore < 60 && live.state !== "DEAD" && live.state !== "DUMPING";
+  return { grade, label: waiting ? TOO_NEW_META.label : early?.verdict === "PROMISING" && grade >= 45 ? "PROMISING" : gradeLabel(grade), tooNew: waiting ? young : null, caps, parts: { safety, quality: quality.qualityScore, coveragePct } };
 }
 function gradeLabel(grade) {
   if (grade === null) return "NO DATA";
@@ -720,14 +1050,14 @@ function render(analysis, risk, quality, mock) {
   const kg = computeKingGrade(analysis, risk, quality);
   const gc = gradeColors(kg.grade);
   const badge = $("signal-badge");
-  badge.textContent = kg.grade === null ? "NO DATA" : gradeLabel(kg.grade);
+  badge.textContent = kg.label;
   badge.style.background = gc.color;
   badge.style.color = gc.textColor;
   const fill = $("score-fill");
   fill.style.width = `${kg.grade ?? 0}%`;
   fill.style.background = gc.color;
   $("score-num").textContent = kg.grade === null ? "\u2014 no grade" : `${kg.grade}% King Grade`;
-  $("grade-blurb").textContent = gradeBlurb(kg.grade);
+  $("grade-blurb").textContent = kg.tooNew?.headline ?? gradeBlurb(kg.grade);
   renderStatusBanner(analysis, risk);
   const reasons = $("reasons");
   reasons.innerHTML = "";
@@ -766,6 +1096,13 @@ function renderStatusBanner(a, risk) {
     return;
   }
   const rug = assessRugPotential(a, risk);
+  const young = youth(a.identity.ageMinutes);
+  if (young && rug.verdict !== "HIGH") {
+    el.style.background = TOO_NEW_META.color;
+    el.style.color = TOO_NEW_META.textColor;
+    el.append(strong("\u23F3 TOO NEW TO TRUST: do not read this as safe"));
+    return;
+  }
   const rm = RUG_VERDICT_META[rug.verdict];
   el.style.background = rm.color;
   el.style.color = rm.textColor;
@@ -799,7 +1136,7 @@ function renderMetrics(a, quality) {
   const metrics = [
     { k: "Liquidity", v: eur(m?.liquidityEur) },
     { k: "Market cap", v: eur(m?.marketCapEur) },
-    { k: "Top-10 holders", v: pct(h?.top10Pct), cls: h?.top10Pct != null && h.top10Pct > 60 ? "bad" : void 0 },
+    { k: "Top-10 holders", v: pct2(h?.top10Pct), cls: h?.top10Pct != null && h.top10Pct > 60 ? "bad" : void 0 },
     { k: "Token age", v: age(a.identity.ageMinutes) },
     {
       k: "Transfer fee",
@@ -862,7 +1199,7 @@ async function showRecent() {
       sym.textContent = row.symbol ?? `${row.address.slice(0, 4)}\u2026${row.address.slice(-4)}`;
       const badge = document.createElement("span");
       badge.className = "badge";
-      badge.textContent = row.grade == null ? "NO DATA" : `${row.grade}% ${gradeLabel(row.grade)}`;
+      badge.textContent = row.grade == null ? "NO DATA" : `${row.grade}% ${row.label ?? gradeLabel(row.grade)}`;
       badge.style.background = gc.color;
       badge.style.color = gc.textColor;
       item.append(sym, badge);
@@ -892,7 +1229,7 @@ function eur(v) {
   if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}k`;
   return `$${v.toFixed(v < 1 ? 6 : 2)}`;
 }
-function pct(v) {
+function pct2(v) {
   return v == null ? "unknown" : `${v.toFixed(0)}%`;
 }
 function age(minutes) {

@@ -59,3 +59,6 @@ export function ownTelegram(url: string | null | undefined): string | null {
   const u = parse(url);
   return u && /(^|\.)(t|telegram)\.me$/i.test(u.hostname) && u.pathname.length > 1 ? u.href : null;
 }
+
+/** The coin's X link leads to an account or community of its own, not to somebody's post. */
+export const hasOwnXAccount = (url: string | null | undefined): boolean => Boolean(url) && !/\/status\//.test(url as string);

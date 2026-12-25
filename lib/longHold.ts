@@ -23,6 +23,7 @@
  * 100% ≠ a buy signal. It means "has the traits survivors had", nothing more.
  */
 
+import { hasOwnXAccount } from './socials.ts';
 import { LONG_HOLD } from '../config.ts';
 import type { Candle } from './geckoClient.ts';
 import { assessFlow } from './activity.ts';
@@ -95,7 +96,7 @@ export function assessLongHold(a: TokenAnalysis, risk: RiskResult, x: LongHoldIn
 
   /* ── 2. Community (15) ───────────────────────────────────────────────── */
   const cm = acc(15);
-  const has = { site: Boolean(a.socials?.website), x: Boolean(a.socials?.twitter), tg: Boolean(a.socials?.telegram) };
+  const has = { site: Boolean(a.socials?.website), x: hasOwnXAccount(a.socials?.twitter), tg: Boolean(a.socials?.telegram) };
   if (has.site) cm.score += 2;
   if (has.x) cm.score += 2;
   if (has.tg) cm.score += 1;

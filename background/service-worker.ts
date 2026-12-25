@@ -45,8 +45,7 @@ import {
   getJupToken,
   peekJupToken,
   primeJupTokens,
-  type JupToken,
-} from '../lib/jupiterTokens.ts';
+  type JupToken, fetchSameName } from '../lib/jupiterTokens.ts';
 import { mergeSources } from '../lib/merge.ts';
 import { due, plant, prune, type Nursery, type Seedling } from '../lib/nursery.ts';
 import {
@@ -57,6 +56,10 @@ import {
 } from '../lib/dexscreenerClient.ts';
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { fetchSellQuote } from '../lib/jupiterClient.ts';
+import { nameIndex, othersNamed } from '../lib/names.ts';
+import { OVERNIGHT, overnightRow, type OvernightRow } from '../lib/overnight.ts';
+import { checkLocks, summarizeLocks } from '../lib/locks.ts';
+import { settled, SETTLE_HOURS } from '../lib/youth.ts';
 import { computeKingGrade, gradeLabel } from '../lib/kingGrade.ts';
 import { assessLiveState } from '../lib/liveState.ts';
 import { emptyGmgnData, parseGmgn, type GmgnRaw } from '../lib/gmgnClient.ts';
@@ -99,6 +102,7 @@ import type {
   RecentResponse,
   RecentToken,
   ResolvePairsResponse,
+  SameNameResponse,
   RiskResult,
   SettingsResponse,
   TokenAnalysis,
@@ -169,6 +173,7 @@ async function handle(
   | RecentResponse
   | LiveFeedResponse
   | ResolvePairsResponse
+  | SameNameResponse
   | WatchlistResponse
   | SettingsResponse
   | XBuzzResponse
@@ -196,6 +201,12 @@ async function handle(
     case 'RESOLVE_PAIRS': {
       const valid = msg.pairAddresses.filter((p) => BASE58_RE.test(p)).slice(0, 90);
       return { ok: true, tokens: await fetchPairBaseTokens(valid) };
+    }
+    case 'SAME_NAME': {
+      const all = BASE58_RE.test(msg.address) && msg.symbol.trim() ? await fetchSameName(msg.symbol) : null;
+      if (!all) return { ok: false, error: 'Could not look up coins with this name.' };
+      const big = all[0] ?? null;
+      return { ok: true, others: all.filter((t) => t.mint !== msg.address).length, biggest: big && { address: big.mint, marketCapUsd: big.marketCapUsd }, isBiggest: big?.mint === msg.address };
     }
     case 'WATCH_TOKEN':
       return watchToken(msg.address, msg.symbol);
@@ -240,9 +251,14 @@ async function handle(
       // even if the alarm hasn't fired yet (fresh install).
       const radar = await getRadar(false);
       const { gems } = await loadGems();
+      const names = nameIndex([
+        ...[...(await loadNursery()).values()].map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
+        ...[...(await loadSeen())].map(([mint, s]) => ({ mint, symbol: s.s })),
+      ]);
       return {
         ok: true,
-        picks: buildPicks(gems, radar.ok ? radar.rows : [], feedRows),
+        picks: buildPicks(gems, radar.ok ? radar.rows : [], feedRows, undefined, undefined, names),
+        overnight: (await loadOvernight()).rows.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null,
@@ -347,7 +363,7 @@ async function doLiveFeedSweep(): Promise<LiveFeedResponse> {
   // Catch up on young coins that launched while nobody was watching.
   const sweep = feedSweeps++;
   if (sweep < NURSERY.catchUpAtStart || sweep % NURSERY.catchUpEverySweeps === 0) {
-    const i = sweep < NURSERY.catchUpAtStart ? sweep : Math.floor(now / 60_000);
+    const i = sweep < NURSERY.catchUpAtStart ? sweep : Math.floor(now / 30_000);
     for (const j of await fetchJupList(EARLY_LISTS[i % EARLY_LISTS.length])) if (j.createdMs !== null) plant(n, j, now);
   }
   await primeJupTokens(due(n, now, NURSERY.recheckPerSweep), true);
@@ -365,16 +381,18 @@ async function doLiveFeedSweep(): Promise<LiveFeedResponse> {
   const scored = [...n.values()].map((s) => ({ mint: s.mint, j: s.j, entry: liteEntry(s.j) }));
   // Token-2022 traps aren't in Jupiter's data. One RPC call covers the best 99,
   // then those are re-scored with the on-chain facts.
-  const best = scored
+  const ranked = scored
     .map((x) => ({ x, early: earlyFor(x.entry) }))
-    .sort((a, b) => (b.early.score ?? 0) - (a.early.score ?? 0))
-    .slice(0, 99);
-  await primeMintInfos(best.map((b) => b.x.mint));
+    // Coins that can pass first, then the most promising ones still too new.
+    .sort((a, b) => Number(settled(b.early.ageHours)) - Number(settled(a.early.ageHours)) || (b.early.raw ?? 0) - (a.early.raw ?? 0));
+  const old = ranked.filter((r) => settled(r.early.ageHours)).slice(0, 40);
+  const best = [...old, ...ranked.filter((r) => !settled(r.early.ageHours))].slice(0, LIVE_FEED.maxRows);
+  await primeMintInfos(best.slice(0, 99).map((b) => b.x.mint));
   for (const b of best) b.x.entry = liteEntry(b.x.j);
 
   // The list: the strongest coins, plus the newest so launches stay visible.
-  const top = best.slice(0, LIVE_FEED.maxRows).map((b) => b.x);
-  const newest = [...scored].sort((a, b) => (b.j.createdMs ?? 0) - (a.j.createdMs ?? 0)).slice(0, 20);
+  const top = best.map((b) => b.x);
+  const newest = [...scored].sort((a, b) => (b.j.createdMs ?? 0) - (a.j.createdMs ?? 0)).slice(0, LIVE_FEED.newestRows);
   const rows = new Map<string, FeedRow>();
   for (const x of [...top, ...newest]) {
     // A coin that was fully scanned recently keeps that richer result.
@@ -401,12 +419,14 @@ function liteEntry(j: JupToken): CacheEntry {
     dex: null,
     sellQuote: null,
   });
+  analysis.seen = nursery?.get(j.mint)?.h ?? [];
   return { analysis, risk: scoreToken(analysis), quality: scoreQuality(analysis), at: Date.now(), lite: true };
 }
 
 function feedRowOf(mint: string, entry: CacheEntry): FeedRow {
   const { analysis: a, risk, quality } = entry;
   const early = earlyFor(entry);
+  const king = computeKingGrade(a, risk, quality);
   return {
     address: mint,
     symbol: a.identity.symbol,
@@ -418,7 +438,7 @@ function feedRowOf(mint: string, entry: CacheEntry): FeedRow {
     signal: risk.signal,
     topReason: risk.reasons[0]?.text ?? null,
     qualityScore: quality.insufficientData ? null : quality.qualityScore,
-    grade: computeKingGrade(a, risk, quality).grade,
+    grade: king.grade,
     // Gem verdict strictly requires full-scan data (never lite).
     gem: !entry.lite && gemBackgroundCheck(a, risk, quality).gem,
     rugVerdict: assessRugPotential(a, risk).verdict,
@@ -429,7 +449,8 @@ function feedRowOf(mint: string, entry: CacheEntry): FeedRow {
     narratives: a.narratives,
     twitter: a.socials?.twitter ?? null,
     tracked: trackedMints.has(mint),
-    early: { score: early.score, verdict: early.verdict, headline: early.disqualifiers[0] ?? early.strengths[0] ?? early.concerns[0] ?? null },
+    early: { score: early.score, raw: early.raw, verdict: early.verdict, headline: early.disqualifiers[0] ?? early.strengths[0] ?? early.concerns[0] ?? null },
+    tooNew: king.tooNew !== null,
     insufficientData: risk.insufficientData,
     unverified: entry.lite || a.holders?.largestNonLpWalletPct == null || a.market === null,
     scannedAt: Date.now(),
@@ -536,6 +557,8 @@ async function doAnalyze(address: string, rawGmgn?: unknown, lite = false, force
 
     const risk = scoreToken(analysis);
     const quality = scoreQuality(analysis);
+    // Our own earlier readings, so every place scores this coin the same way.
+    analysis.seen = (trackedMints.has(address) ? (await loadGems()).gems.find((g) => g.address === address)?.snapshots : undefined) ?? (await loadNursery()).get(address)?.h ?? [];
     if (cache.size > 1500) cache.clear();
     cache.set(address, { analysis, risk, quality, at: Date.now(), lite: false });
     await saveRecent(analysis, risk, quality);
@@ -1002,6 +1025,39 @@ const RADAR_LISTS = [
  *  3. deep-check the best few not checked recently;
  *  4. rank: deep-passed first (best score), then quick-screened by rank.
  */
+/* 🌙 Older, deeper coins with every lock shut (lib/overnight.ts). */
+const OVERNIGHT_KEY = 'ck:overnight';
+interface OvernightStore {
+  /** mint → when it was last fully checked, and whether every lock was shut. */
+  checked: Record<string, { at: number; locked: boolean }>;
+  rows: OvernightRow[];
+}
+
+async function loadOvernight(): Promise<OvernightStore> {
+  const v = (await chrome.storage.local.get(OVERNIGHT_KEY))[OVERNIGHT_KEY] as Partial<OvernightStore> | undefined;
+  return { checked: v?.checked ?? {}, rows: v?.rows ?? [] };
+}
+
+async function updateOvernight(found: Set<string>, now: number): Promise<void> {
+  const { checked } = await loadOvernight();
+  for (const m of found) checked[m] ??= { at: 0, locked: false };
+  // The numbers of every candidate, fresh each minute; a full check every few hours.
+  const mints = Object.keys(checked).slice(-99);
+  await primeJupTokens(mints);
+  const rows = mints
+    .map((m) => ({ m, j: peekJupToken(m) }))
+    .map(({ m, j }) => ({ m, asked: j !== undefined, row: j ? overnightRow(j, now) : null }));
+  for (const r of rows) if (r.asked && !r.row) delete checked[r.m];
+  const good = rows.filter((r): r is { m: string; asked: boolean; row: OvernightRow } => r.row !== null).sort((a, b) => b.row.liquidityUsd - a.row.liquidityUsd);
+  const due = good.filter((r) => now - checked[r.m].at > OVERNIGHT.recheckHours * 3_600_000).slice(0, OVERNIGHT.checksPerSweep);
+  for (const { m } of due) {
+    const out = await analyzeToken(m, true);
+    if (out.ok) checked[m] = { at: now, locked: summarizeLocks(checkLocks(out.analysis)).open === null };
+  }
+  const store: OvernightStore = { checked, rows: good.filter((r) => checked[r.m].locked).map((r) => r.row) };
+  await chrome.storage.local.set({ [OVERNIGHT_KEY]: store });
+}
+
 async function doRadarSweep(): Promise<void> {
   if (!LONG_HOLD.enabled || MOCK_MODE) return;
   const tick = radarTicks++;
@@ -1013,8 +1069,10 @@ async function doRadarSweep(): Promise<void> {
   // Minute-of-day, not a counter: the worker restarts often, and a counter
   // that resets to 0 would read the same two lists over and over.
   const slot = Math.floor(now / 60_000) * 2;
+  const steady = new Set<string>();
   for (const i of [slot, slot + 1]) {
     for (const j of await fetchJupList(RADAR_LISTS[i % RADAR_LISTS.length])) {
+      if (overnightRow(j, now)) steady.add(j.mint);
       if (j.createdMs !== null && now - j.createdMs <= maxAgeMs && (j.marketCapUsd ?? 0) <= LONG_HOLD.radarMaxMcapUsd * 1.5) {
         rememberLaunch(seen, j.mint, j.createdMs, j.symbol);
       }
@@ -1116,6 +1174,8 @@ async function doRadarSweep(): Promise<void> {
     });
   });
 
+  await updateOvernight(steady, now);
+
   // Best finds go straight into the gem tracker (alerts while you hold).
   for (const { mint, out } of autoTrack) await enlistGem(mint, out, 'auto');
 
@@ -1190,6 +1250,7 @@ function deepRowOf(mint: string, out: NonNullable<LhOut>, rank: number, ageDays:
     stage: e.stage,
     verdict,
     score: rooted ? out.result.score : e.score,
+    locks: summarizeLocks(checkLocks(out.analysis)),
     rank,
     passed,
     ageDays,
@@ -1255,7 +1316,8 @@ async function doAssessLongHold(address: string, fresh = false): Promise<LhOut> 
   const holderCount = analysis.holders?.holderCount ?? null;
   const result = assessLongHold(analysis, risk, { ageDays, candles });
   const tracked = (await loadGems()).gems.find((g) => g.address === address);
-  const early = assessEarlyGem(analysis, risk, { history: tracked?.snapshots ?? (await loadNursery()).get(address)?.h ?? [] });
+  analysis.seen = tracked?.snapshots ?? (await loadNursery()).get(address)?.h ?? [];
+  const early = assessEarlyGem(analysis, risk, { history: analysis.seen });
 
   const symbol = analysis.identity.symbol;
   const mcap = analysis.market?.marketCapEur ?? null;
@@ -1373,7 +1435,7 @@ async function getGems(): Promise<GemsResponse> {
 
 /** Launch score from whatever the scan has (lite or full). Unknowns score 0. */
 function earlyFor(entry: CacheEntry): EarlyGemResult {
-  return assessEarlyGem(entry.analysis, entry.risk, { history: nursery?.get(entry.analysis.identity.address)?.h ?? [] });
+  return assessEarlyGem(entry.analysis, entry.risk, { history: entry.analysis.seen ?? [] });
 }
 
 /* Spotting ─────────────────────────────────────────────────────────────── */
@@ -1391,13 +1453,16 @@ function queueSeedCandidates(entries: Array<{ mint: string; entry: CacheEntry }>
     .filter(({ mint, entry }) => {
       if (trackedMints.has(mint)) return false;
       const seen = spotConsidered.get(mint);
-      if (seen && now - seen < 6 * 3_600_000) return false;
+      // Looked at while too new: look again the moment it is old enough.
+      const bornAt = entry.analysis.identity.ageMinutes === null ? now : now - entry.analysis.identity.ageMinutes * 60_000;
+      const ripeAt = bornAt + SETTLE_HOURS * 3_600_000;
+      if (seen && now - seen < 6 * 3_600_000 && !(now >= ripeAt && seen < ripeAt)) return false;
       const mc = entry.analysis.market?.marketCapEur ?? null;
       return mc !== null && mc > 0 && mc <= EARLY_GEM.maxSpotMcapUsd;
     })
     .map(({ mint, entry }) => ({ mint, prelim: earlyFor(entry) }))
-    .filter((x) => x.prelim.verdict !== 'REJECT' && (x.prelim.score ?? 0) >= EARLY_GEM.prelimMinScore)
-    .sort((a, b) => (b.prelim.score ?? 0) - (a.prelim.score ?? 0))
+    .filter((x) => x.prelim.verdict !== 'REJECT' && (x.prelim.raw ?? 0) >= EARLY_GEM.prelimMinScore)
+    .sort((a, b) => Number(settled(b.prelim.ageHours)) - Number(settled(a.prelim.ageHours)) || (b.prelim.raw ?? 0) - (a.prelim.raw ?? 0))
     .slice(0, EARLY_GEM.fullChecksPerSweep);
   for (const p of picks) {
     spotConsidered.set(p.mint, now);
@@ -1437,8 +1502,8 @@ async function considerSpot(mint: string): Promise<void> {
     chrome.notifications.create(`ck-gem-${mint}-spotted`, {
       type: 'basic',
       iconUrl: ICON_URL,
-      title: `🌱 Gem spotted early: ${sym} at ${usdK(out.mcap as number)} — conviction ${e.score}%`,
-      message: `${e.strengths[0] ?? 'Strong early signals.'} Now tracking it — you'll be alerted on milestones and if the thesis breaks. Most launches still fail: size it to lose.`,
+      title: `🌱 ${sym} survived its first ${SETTLE_HOURS} hours and passes its checks — ${usdK(out.mcap as number)}, score ${e.score}%`,
+      message: `${e.strengths[0] ?? 'Strong early signals.'} Now tracking it: you'll be alerted if something breaks. It can still go to zero.`,
     });
   }
 }
@@ -1467,6 +1532,7 @@ async function enlistGem(mint: string, out: NonNullable<LhOut>, source: 'auto' |
       stage,
       verdict: stage === 'ROOTED' ? out.result.tier : out.early.verdict,
       score: stage === 'ROOTED' ? out.result.score : out.early.score,
+      locks: summarizeLocks(checkLocks(out.analysis)),
       lastMcap: out.mcap,
       peakMcap: out.mcap,
       lastCheckedAt: now,
@@ -1572,6 +1638,7 @@ function applyCheck(g: TrackedGem, out: NonNullable<LhOut>, notes: Array<{ id: s
   g.stage = e.stage;
   g.verdict = e.stage === 'ROOTED' ? out.result.tier : e.verdict;
   g.score = e.stage === 'ROOTED' ? out.result.score : e.score;
+  g.locks = summarizeLocks(checkLocks(out.analysis));
   g.lastMcap = out.mcap;
   if (out.mcap !== null) g.peakMcap = Math.max(g.peakMcap ?? 0, out.mcap);
   g.lastCheckedAt = now;
@@ -1686,6 +1753,7 @@ async function saveRecent(analysis: TokenAnalysis, risk: RiskResult, quality: Qu
     riskScore: risk.riskScore,
     signal: risk.signal,
     grade: computeKingGrade(analysis, risk, quality).grade,
+    label: computeKingGrade(analysis, risk, quality).label,
     insufficientData: risk.insufficientData,
     updatedAt: Date.now(),
   };

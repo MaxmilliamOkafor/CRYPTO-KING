@@ -21,6 +21,9 @@ import { GEM_CRITERIA, LIMITS, LIVE_FEED } from '../config.ts';
 import { assessFlow } from './activity.ts';
 import { assessLiveState } from './liveState.ts';
 import type { QualityResult, RiskResult, TokenAnalysis } from './types.ts';
+import { assessEarlyGem } from './earlyGem.ts';
+import { checkLocks } from './locks.ts';
+import { youth } from './youth.ts';
 
 export interface GemVerdict {
   gem: boolean;
@@ -79,6 +82,16 @@ export function gemBackgroundCheck(a: TokenAnalysis, risk: RiskResult, quality: 
   if (risk.reasons.some((r) => /^Serial launcher/.test(r.text))) blockers.push('Dev is a serial launcher of coins that never graduate.');
   const flow = assessFlow(a.market?.volume24hEur ?? null, a.market?.liquidityEur ?? null, a.activity);
   if (flow.verdict === 'fake') blockers.push(flow.note as string);
+
+  const young = youth(a.identity.ageMinutes);
+  if (young) blockers.push(young.headline);
+  else if (a.identity.ageMinutes === null) blockers.push('Its age is not known.');
+  else if (a.identity.ageMinutes < 3 * 1440) {
+    const e = assessEarlyGem(a, risk, { history: a.seen ?? [] });
+    if (e.verdict !== 'STRONG') blockers.push(e.disqualifiers[0] ?? `Under 3 days old and its early score is only ${e.score ?? 0}%.`);
+  }
+  const lock = checkLocks(a).find((l) => l.shut !== true);
+  if (lock) blockers.push(`${lock.shut === false ? 'Not locked' : 'Not confirmed'}: ${lock.label.toLowerCase()}.`);
 
   // Demand: a clean coin nobody wants is not a gem. Unknown blocks too.
   const people = a.activity?.organicBuyers24h ?? null;

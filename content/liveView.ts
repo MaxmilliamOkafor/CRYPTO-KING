@@ -136,7 +136,7 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
       ? `<span class="${v.live ? 'lv-good' : 'lv-bad'}">●</span> ${v.live ? 'Live' : 'Waiting for prices'}: ${v.coins.length} coin${v.coins.length === 1 ? '' : 's'}, checked every second${paid ? ` · yours: $${paid.toFixed(0)} → <b>$${total.toFixed(0)}</b>` : ''}`
       : '';
     if (!v.coins.length) {
-      list.innerHTML = `<div class="scan-empty">No coins followed yet. Open any coin and press "👁 Watch" or "💼 I bought this", or wait: strong launches are added by themselves.</div>`;
+      list.innerHTML = `<div class="scan-empty">No coins followed yet. Open any coin and press "👁 Watch" or "💼 I bought this", or wait: coins that survive 12 hours and pass are added by themselves.</div>`;
     } else list.querySelector('.scan-empty')?.remove();
 
     const rows = new Map([...list.querySelectorAll<HTMLElement>('.lv-row')].map((r) => [r.dataset.a!, r]));

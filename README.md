@@ -18,9 +18,9 @@ No keys, no wallet, no setup. After an update, press ↻ on the extension's card
 
 | Tab | What it shows |
 |---|---|
-| 🏆 **Picks** | One short list. **Early low caps come first** (under $100k, under a day old), then coins further along. Only coins that pass their checks right now. ✓ = full background check done. |
-| 📡 **Launches** | Every new Solana launch, re-measured as it ages. Coins that pass come first, then the closest runners-up. |
-| 🏔 **Radar** | Coins 1 hour to 21 days old, $12k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
+| 🏆 **Picks** | One short list of coins **12 hours to 21 days old** that pass their checks right now. **🔒 Coins with every lock confirmed come first**, low caps leading. ✓ = full background check done. |
+| 📡 **Launches** | Every new Solana launch, usually within seconds, in groups: ✅ lived 12+ hours and passing · 🆕 dropped in the last minute · ⏳ too new to trust, most promising first. |
+| 🏔 **Radar** | Coins 12 hours to 21 days old, $12k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
 | ⚡ **My coins** | Every coin you follow, **live**: price each second, holders, buyers and the dev's coins, your own profit, and alerts with reasons. |
 | 🔍 **Scan** | Any address you paste, plus the coins linked on the page. |
 
@@ -28,7 +28,7 @@ Coins listed on the page itself also get a small score chip next to their name.
 
 ## ⚡ My coins: the live board
 
-Open a coin and press **👁 Watch** or **💼 I bought this** (type the market cap you bought at; an amount is optional). Strong launches are added by themselves. Up to 30 coins.
+Open a coin and press **👁 Watch** or **💼 I bought this** (type the market cap you bought at; an amount is optional). Coins that survive 12 hours and pass are added by themselves. Up to 30 coins.
 
 | Label | When it appears | Pops up? |
 |---|---|---|
@@ -44,12 +44,62 @@ Open a coin and press **👁 Watch** or **💼 I bought this** (type the market 
 - **How live:** the price is *asked for* every second. The free sources update it every few seconds to half a minute, and holders and the dev's coins about every 5 seconds. With the panel closed, coins are checked once a minute.
 - **Your entries stay in your browser.** Nothing is read from a wallet.
 
+## 🔒 The ten locks
+
+Every coin card shows ten ways its makers could take your money, and whether each one is **confirmed** shut. "Could not check" never counts as shut.
+
+No new coins can be made · your wallet can't be frozen · the pool's money is burned or locked · no trap code or sales tax · a test sale works · the dev holds 2% or less · no wallet holds over 5% · top 10 wallets hold 25% or less · linked insider wallets hold 10% or less · it has lived 12+ hours.
+
+**Fully locked is not the same as unruggable.** Locks stop *theft*. Nothing can stop holders from all selling, and that is how most coins die, with every lock in place.
+
+The card also says when **other coins use the same name** (on 25 December 2026 one had 12 namesakes: KEKIUS), when dextools is showing you a nearly empty side pool, and when the X link is only somebody's post.
+
+## ⏳ Why young coins score so low
+
+We looked up every coin with $15k+ market cap and 100+ holders again about 20 hours after first seeing it (24–25 December 2026):
+
+| Age when seen | Coins | Lost 80%+ | Lost half or more | Higher |
+|---|---|---|---|---|
+| Under 3 hours | 206 | **95%** | 98% | **0%** |
+| 3–12 hours | 8 | 25% | 50% | 12% |
+| 12–24 hours | 15 | 7% | 13% | 53% |
+| 1–7 days | 55 | 0% | 13% | 36% |
+
+Under 3 hours, nothing we tried told the survivors apart: not holders, market cap, socials, how fast it graduated or the dev's record. So whatever a coin looks like, it is held to **15%** under 3 hours and **35%** under 12, and can't be a pick, a 💎 or an alert. It is followed, and moves up if it survives.
+
+One day of data, and the middle rows are few coins. "Higher" means higher at one moment a day later, not a profit you could have taken.
+
+## 👥 Recycled names
+
+Rugs often reuse a name. Coins 12+ hours old, about 20 hours apart:
+
+| Name | Coins | Halved |
+|---|---|---|
+| **Shared with another recent coin** | 39 | **7 (18%)** |
+| Used by no other coin in the sample | 268 | 8 (3%) |
+| Looks like junk (digits, no vowels, very short) | 31 | 1 (3%) |
+| Looks normal | 276 | 14 (5%) |
+
+So recycled names go to the end of their section in Picks, carry a 👥 tag, and are kept off the overnight list. How a name *looks* made no difference, so it isn't judged. It's one day of data with few recycled names, so it doesn't change a score.
+
+## 🌙 The overnight list
+
+At the top of Picks: coins 7+ days old with $40k+ in the pool, 1,000+ holders, every lock confirmed, and not already falling. From the same test, about 20 hours apart:
+
+| Coins | Number | Halved | Down 20%+ | Average |
+|---|---|---|---|---|
+| **7+ days old, pool $40k+** | 72 | **0** | 6% | **0.99×** |
+| 7+ days old, smaller pool | 151 | 7 | 22% | 0.95× |
+| 12 hours to 7 days old | 67 | 8 | 45% | 0.96× |
+
+**They held. They did not make money on average.** One day of data, and the $40k line was chosen from it. The extension can't sell for you while you sleep: set a stop-loss where you trade, knowing that in a fast crash it can fill far lower.
+
 ## How it works
 
-1. **Watch everything.** New launches from every launchpad are read every 10 seconds and re-measured on a schedule. Dead ones are dropped. Young coins that took off while Chrome was closed are caught up on.
-2. **Launch score 🌱** (what a coin has *shown* so far): community 25, fair launch 30, real momentum 30, conviction 15 (is it still gaining holders since first seen?).
+1. **Watch everything.** New launches from every launchpad are read every 5 seconds and re-measured on a schedule. Dead ones are dropped. Young coins that took off while Chrome was closed are caught up on.
+2. **Launch score 🌱** (what a coin has *shown* so far, held down until it is 12 hours old): community 25, fair launch 30, real momentum 30, conviction 15 (is it still gaining holders since first seen?).
 3. **Full check** on the best few: who holds it, can the supply be printed or your wallet frozen, is there a hidden sell tax, can liquidity be pulled, is there a way out, the dev's record.
-4. **King Grade 👑** (0–100%) after the full check. 80%+ needs a clean audit *and* real demand. 💎 marks those.
+4. **King Grade 👑** (0–100%) after the full check. 80%+ needs a clean audit, every lock confirmed *and* real demand. 💎 marks those. Under 3 days old it can never be higher than the launch score, so a coin has one number everywhere.
 5. **Staying Power 🏔** for coins 3+ days old: survival, community, distribution, liquidity, real demand, price resilience.
 6. **Follow and warn.** Alerts for graduation, 2×/5×/10×, dev or whale build-up, dumping, and holders leaving.
 
@@ -90,6 +140,8 @@ Tested on 24 December 2026 on 189 coins with minute-by-minute prices and 278 lau
 **What this can't tell you:** one day, mostly the first hours of a coin's life, nothing about holding for weeks. Older coins in the test are ones that survived.
 
 ### Backtest
+
+This test used the launch score *before* the age limit. It still decides which young coins are listed first, but living for 30 minutes is a low bar: the same coins were checked a day later, and of those scoring 55%+ at minute 3, 89% had lost 80% or more. That is why the age limit exists.
 
 2,081 real launches, recorded for 45 minutes on 24 December 2026. Each was scored on what it looked like 3 minutes after launch, then checked later. "Alive" = $5k+ market cap, 40+ holders and still trading.
 

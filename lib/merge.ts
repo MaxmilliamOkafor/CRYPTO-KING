@@ -144,6 +144,7 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
         volume24hEur: jup?.h24.volumeUsd ?? dex?.volume24hUsd ?? gmgn.volume24hEur ?? null,
         lpStatus,
         sellSimulation,
+        priceChange5m: jup?.m5.priceChange ?? dex?.priceChange5m ?? null,
         priceChange1h: jup?.h1.priceChange ?? dex?.priceChange1h ?? null,
         priceChange6h: jup?.h6.priceChange ?? dex?.priceChange6h ?? null,
         priceChange24h: jup?.h24.priceChange ?? dex?.priceChange24h ?? null,
@@ -223,6 +224,7 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
         ? {
             platform: jup?.launchpad ?? dex?.dexId ?? null,
             bondingCurveComplete: jup?.graduated ?? !onCurve,
+            graduatedAfterMinutes: jup?.graduatedMs && jup.createdMs ? Math.max(0, (jup.graduatedMs - jup.createdMs) / 60_000) : null,
             bannedOnPlatform: null,
             curveProgressPct: jup?.curveProgressPct ?? null,
             mayhem: jup?.mayhem ?? false,

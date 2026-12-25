@@ -73,7 +73,7 @@ function loadGemPortfolio(): void {
     const active = res.gems.filter((g) => g.status === 'ACTIVE').length;
     note.textContent =
       res.gems.length === 0
-        ? 'No picks yet — the tracker spots strong launches from the live feed while the browser is open.'
+        ? 'No picks yet — coins that survive 12 hours and pass are added while the browser is open.'
         : `${res.gems.length} picks tracked (${active} active, ${res.gems.length - active} dropped). Results fill in as each pick reaches 1, 7 and 30 days.`;
   });
 }
@@ -161,7 +161,7 @@ function activeFilters(): (row: RecentToken) => boolean {
   const maxAge = numOrNull(($('f-max-age') as HTMLInputElement).value);
 
   return (row) => {
-    if (gradeBucket && gradeLabelDash(row.grade ?? null) !== gradeBucket) return false;
+    if (gradeBucket && (row.label ?? gradeLabelDash(row.grade ?? null)) !== gradeBucket) return false;
     if (minGrade !== null && (row.grade ?? -1) < minGrade) return false;
     if (maxMcap !== null && (row.marketCapEur === null || row.marketCapEur > maxMcap)) return false;
     if (maxAge !== null && (row.ageMinutes === null || row.ageMinutes > maxAge)) return false;
@@ -204,7 +204,7 @@ function renderRecent(): void {
       const gc = gradeColorsDash(row.grade);
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = gradeLabelDash(row.grade);
+      badge.textContent = row.label ?? gradeLabelDash(row.grade);
       badge.style.background = gc.color;
       badge.style.color = gc.textColor;
       signal.appendChild(badge);

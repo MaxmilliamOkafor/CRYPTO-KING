@@ -23,8 +23,8 @@ const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
  */
 export async function fetchPairBaseTokens(
   pairAddresses: string[],
-): Promise<Record<string, { address: string; symbol: string | null }>> {
-  const out: Record<string, { address: string; symbol: string | null }> = {};
+): Promise<Record<string, { address: string; symbol: string | null; liquidityUsd?: number | null }>> {
+  const out: Record<string, { address: string; symbol: string | null; liquidityUsd?: number | null }> = {};
   if (MOCK_MODE || !DEXSCREENER.enabled || pairAddresses.length === 0) return out;
 
   for (let i = 0; i < pairAddresses.length; i += 30) {
@@ -36,7 +36,7 @@ export async function fetchPairBaseTokens(
       const pairAddr = asString(pick(p, ['pairAddress']));
       const base = asString(pick(p, ['baseToken.address']));
       if (pairAddr && base && BASE58_RE.test(base)) {
-        out[pairAddr] = { address: base, symbol: asString(pick(p, ['baseToken.symbol'])) };
+        out[pairAddr] = { address: base, symbol: asString(pick(p, ['baseToken.symbol'])), liquidityUsd: asNumber(pick(p, ['liquidity.usd'])) };
       }
     }
   }

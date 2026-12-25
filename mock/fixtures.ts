@@ -203,7 +203,7 @@ export const FIXTURE_NEUTRAL: TokenAnalysis = {
     largestNonLpWalletPct: 4.5,
     bundledLaunchPct: 2,
     smartMoneyPct: null,
-    devHoldsPct: null,
+    devHoldsPct: 0.4,
   },
   market: {
     priceEur: 0.021,

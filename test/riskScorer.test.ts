@@ -10,7 +10,11 @@
 import assert from 'node:assert/strict';
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { GRADE_META, KING_GRADE, LIVE_FEED } from '../config.ts';
-import { capCurve, computeKingGrade, gradeBlurb, gradeLabel } from '../lib/kingGrade.ts';
+import { capCurve } from '../lib/capCurve.ts';
+import { nameIndex, othersNamed } from '../lib/names.ts';
+import { overnightRow } from '../lib/overnight.ts';
+import { checkLocks, summarizeLocks } from '../lib/locks.ts';
+import { computeKingGrade, gradeBlurb, gradeLabel } from '../lib/kingGrade.ts';
 import { matchFirst, MINT_HREF_RES, PAIR_HREF_RES, pairLinksAreSolana } from '../lib/linkTargets.ts';
 import { computeConcentration, effectiveTransferFeeBps, SYSTEM_PROGRAM, uiAmountOf } from '../lib/holderMath.ts';
 import { parseSellQuote, rawAmountFor } from '../lib/jupiterClient.ts';
@@ -26,7 +30,7 @@ import { addTick, emptySeries, sparkline } from '../lib/liveSeries.ts';
 import { dueCheck, scoreAlerts, upgradeLog, type AlertEntry } from '../lib/alertLog.ts';
 import { parseMoney } from '../content/liveView.ts';
 import { deepestByMint } from '../lib/dexscreenerClient.ts';
-import { curveProgressFromLiquidity, parseJupToken, realBuyers, type JupStats, type JupToken } from '../lib/jupiterTokens.ts';
+import { curveProgressFromLiquidity, parseJupToken, realBuyers, type JupStats, type JupToken, sameName } from '../lib/jupiterTokens.ts';
 import { emptyGmgnData } from '../lib/gmgnClient.ts';
 import { mergeSources } from '../lib/merge.ts';
 import { due, plant, prune, whyDrop, type Nursery } from '../lib/nursery.ts';
@@ -393,12 +397,13 @@ test('King Grade: band-ranking spreads two same-ceiling fresh coins apart', () =
   // traction → they must NOT collapse to the same grade.
   const mk = (mcapEur: number, curveProgressPct: number): TokenAnalysis => {
     const t = structuredClone(FIXTURE_NEUTRAL);
-    t.identity = { ...t.identity, ageMinutes: 3 };
+    t.identity = { ...t.identity, ageMinutes: 14 * 60 };
     t.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, curveProgressPct };
     t.activity = null; // otherwise quality is already at its maximum
     t.market = { ...t.market!, marketCapEur: mcapEur, lpStatus: 'unknown' };
     t.socials = null;
     t.smartMoney = null;
+    t.holders = null; // low enough that the ceiling's easing can't round them together
     return t;
   };
   const low = mk(2_000, 1);
@@ -409,10 +414,12 @@ test('King Grade: band-ranking spreads two same-ceiling fresh coins apart', () =
   assert.ok(gHigh <= 40 && gLow <= 40, 'both stay under the bonding-curve ceiling');
 });
 
-test('King Grade: WIFCAT lands mid-field (56% MIXED) — real differentiation', () => {
-  const kg = computeKingGrade(FIXTURE_WATCH, scoreToken(FIXTURE_WATCH), scoreQuality(FIXTURE_WATCH));
-  // safety 55·0.5=27.5 + quality 35·0.3=10.5 + coverage 90%·0.2=18 → 56; gem-fail cap (79) is a no-op
-  assert.equal(kg.grade, 56);
+test('King Grade: WIFCAT lands mid-field (59% MIXED) — real differentiation', () => {
+  const old: TokenAnalysis = structuredClone(FIXTURE_WATCH);
+  old.identity.ageMinutes = 4 * 1440; // past the hours when no grade is given
+  const kg = computeKingGrade(old, scoreToken(old), scoreQuality(old));
+  // safety 65·0.5=32.5 + quality 35·0.3=10.5 + coverage 90%·0.2=18 → 61, eased to 59 under the 79 ceiling
+  assert.equal(kg.grade, 59);
   assert.equal(kg.label, 'MIXED');
 });
 
@@ -976,7 +983,7 @@ test('LP status off gmgn.ai: graduated pump.fun coins are protocol-burned; RugCh
 /** A 2-hour-old pump.fun launch, 60% up its bonding curve, fair distribution. */
 const freshLaunch = (): TokenAnalysis => {
   const t = structuredClone(FIXTURE_NEUTRAL);
-  t.identity = { ...t.identity, ageMinutes: 120 };
+  t.identity = { ...t.identity, ageMinutes: 13 * 60 };
   t.launch = { platform: 'pump.fun', bondingCurveComplete: false, bannedOnPlatform: false, curveProgressPct: 60 };
   t.holders = { ...t.holders!, holderCount: 420, top10Pct: 14, largestNonLpWalletPct: 2.6, devHoldsPct: 0.3 };
   t.activity = busy({ holderChange24h: null });
@@ -1007,6 +1014,7 @@ test('EARLY: snipers, a dev bag or an already-dumped chart REJECT the launch', (
   const r = eg(devBag, earlyIn());
   assert.equal(r.verdict, 'REJECT');
   assert.equal(r.hardBreak, true);
+  assert.ok(r.score! <= 30, `a rejected coin never shows a good number (${r.score})`);
   const mayhem = freshLaunch();
   mayhem.launch = { ...mayhem.launch!, mayhem: true };
   assert.ok(eg(mayhem, earlyIn()).disqualifiers.some((d) => /Mayhem/.test(d)));
@@ -1095,8 +1103,94 @@ test('EARLY: nothing passes in its first minutes, however busy', () => {
   };
   assert.equal(at(0.3).verdict, 'WEAK');
   assert.ok((at(0.3).score ?? 100) < 45);
-  assert.match(at(0.3).concerns[0], /mostly bots/);
-  assert.ok(['PROMISING', 'STRONG'].includes(at(3).verdict));
+  assert.ok(at(0.3).concerns.some((c) => /mostly bots/.test(c)));
+  // Looks good, so it is followed, but it cannot pass and cannot score.
+  for (const m of [3, 39, 179]) {
+    assert.equal(at(m).verdict, 'TOO_NEW');
+    assert.ok(at(m).score! <= 15 && at(m).raw! >= 45, `${m} min: ${at(m).score}% (raw ${at(m).raw})`);
+  }
+  assert.ok(at(5 * 60).score! <= 35 && at(5 * 60).score! > at(39).score!);
+  assert.ok(['PROMISING', 'STRONG'].includes(at(12 * 60).verdict));
+});
+
+test('LOCKS: only what is confirmed counts, and a locked coin leads the picks', () => {
+  const t = freshLaunch();
+  t.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: false, curveProgressPct: null };
+  t.mint = { ...t.mint!, mintAuthorityActive: false, freezeAuthorityActive: false, permanentDelegateActive: false, transferHookActive: false, defaultAccountFrozen: false, nonTransferable: false, transferFeeBps: null };
+  t.holders = { ...t.holders!, bundledLaunchPct: 1 };
+  t.market = { ...t.market!, liquidityEur: 14_000, lpStatus: 'burned', sellSimulation: { ok: true } as never };
+  assert.deepEqual(summarizeLocks(checkLocks(t)), { shut: 10, total: 10, open: null });
+  const open = (f: (x: TokenAnalysis) => void) => {
+    const x = structuredClone(t);
+    f(x);
+    return summarizeLocks(checkLocks(x)).open;
+  };
+  assert.match(open((x) => (x.market!.lpStatus = 'unknown'))!, /pool/, 'an unchecked pool is not a locked one');
+  assert.match(open((x) => (x.market!.lpStatus = 'deployer_held'))!, /pool/);
+  assert.match(open((x) => (x.launch!.bondingCurveComplete = false))!, /pool/);
+  assert.match(open((x) => (x.mint = null))!, /new coins/);
+  assert.match(open((x) => (x.mint!.transferFeeBps = 300))!, /tax/);
+  assert.match(open((x) => (x.market!.sellSimulation = null))!, /sale/);
+  assert.match(open((x) => (x.holders!.bundledLaunchPct = null))!, /insider/);
+  assert.match(open((x) => (x.identity.ageMinutes = 39))!, /12\+ hours/, 'KEKIUS had nearly every other lock');
+
+  const row = (address: string, score: number, locks: RadarRow['locks']): RadarRow => ({
+    address, symbol: address, name: null, kind: 'deep', stage: 'SPROUT', verdict: 'STRONG', score, rank: 50, passed: true, ageDays: 2,
+    marketCapUsd: 5e5, liquidityUsd: 5e4, headline: 'h', locks, checkedAt: 0, deepAt: 0,
+  });
+  const picks = buildPicks([], [row('HALF', 90, { shut: 9, total: 10, open: 'x' }), row('LOCKED', 66, { shut: 10, total: 10, open: null }), row('OLDROW', 95, undefined)], []);
+  assert.deepEqual(picks.map((p) => p.address), ['LOCKED', 'OLDROW', 'HALF']);
+});
+
+test('SAME NAME: exact symbol only, whatever the case, biggest first', () => {
+  const c = (mint: string, symbol: string, marketCapUsd: number | null) => ({ mint, symbol, marketCapUsd }) as unknown as JupToken;
+  const all = sameName([c('A', 'KEKIUS', 25_000), c('B', 'Kekius', 60_000), c('C', 'BABYKEK', 9e6), c('D', 'KEKIUS ', null)], 'kekius');
+  assert.deepEqual(all.map((x) => x.mint), ['B', 'A', 'D']);
+});
+
+test('ONE NUMBER: under 3 days old, the King Grade never beats the early score shown elsewhere', () => {
+  for (const [h, holders] of [[13, 420], [30, 90], [60, 1500]]) {
+    const t = freshLaunch();
+    t.identity.ageMinutes = h * 60;
+    t.holders!.holderCount = holders;
+    t.launch!.bondingCurveComplete = true;
+    t.market = { ...t.market!, liquidityEur: 14_000, lpStatus: 'burned' };
+    const kg = computeKingGrade(t, scoreToken(t), scoreQuality(t));
+    assert.ok(kg.grade! <= eg(t, earlyIn()).score!, `${h}h: ${kg.grade} vs ${eg(t, earlyIn()).score}`);
+  }
+});
+
+test('KEKIUS: a clean, busy coin 39 minutes old is never shown as a strong investment', () => {
+  // Shown as STRONG 73% on 25 Dec 2026 while it was collapsing: $84k → $26k in minutes.
+  const t = freshLaunch();
+  t.identity.ageMinutes = 39;
+  t.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: false, curveProgressPct: null, graduatedAfterMinutes: 46 / 60 };
+  t.market = { ...t.market!, marketCapEur: 84_000, liquidityEur: 14_000, lpStatus: 'burned' };
+  t.socials = { ...t.socials!, twitter: 'https://x.com/someone/status/2136169899705655548' };
+  const kg = computeKingGrade(t, scoreToken(t), scoreQuality(t));
+  assert.ok(kg.grade! <= 15, `grade ${kg.grade}`);
+  assert.match(kg.label, /TOO NEW/);
+  const e = eg(t, earlyIn());
+  assert.equal(e.verdict, 'TOO_NEW');
+  assert.ok(e.score! <= 15);
+  assert.match(e.concerns[0], /39 min old/);
+  assert.ok(e.concerns.some((c) => /curve in 46 seconds/.test(c)), 'an instant graduation is a warning, not praise');
+  assert.ok(e.concerns.some((c) => /somebody's post/.test(c)));
+  assert.equal(gemBackgroundCheck(t, scoreToken(t), scoreQuality(t)).gem, false);
+  // The hour can still be up while it is collapsing: the last 5 minutes show it.
+  const falling = structuredClone(t);
+  falling.market = { ...falling.market!, priceChange5m: -31, priceChange1h: 60 };
+  assert.equal(assessLiveState(falling.market).state, 'DUMPING');
+  assert.equal(computeKingGrade(falling, scoreToken(falling), scoreQuality(falling)).label, 'AVOID');
+  // Real danger still says so, rather than "too new".
+  t.mint!.freezeAuthorityActive = true;
+  assert.equal(computeKingGrade(t, scoreToken(t), scoreQuality(t)).label, 'AVOID');
+  // The same coin with no known age gets no benefit of the doubt either.
+  t.mint!.freezeAuthorityActive = false;
+  t.identity.ageMinutes = null;
+  assert.ok(computeKingGrade(t, scoreToken(t), scoreQuality(t)).grade! <= 50);
+  assert.ok(!['STRONG', 'PROMISING'].includes(eg(t, earlyIn()).verdict));
+  assert.ok(eg(t, earlyIn()).score! <= 35);
 });
 
 test('EARLY: a dev-opened pool cannot pass until its liquidity is proven locked', () => {
@@ -1383,7 +1477,7 @@ test('NURSERY: remembers how a coin grew, keeps the first reading, and re-checks
   const lateAt = (holders: number) => {
     const one: Nursery = new Map();
     plant(one, jt({ createdMs: t0, at: t0 + 60 * M, holderCount: holders, marketCapUsd: 20_000 }), t0 + 60 * M);
-    return due(one, t0 + 66 * M, 5).length;
+    return due(one, t0 + 64 * M, 5).length;
   };
   assert.equal(lateAt(400), 1);
   assert.equal(lateAt(41), 0);
@@ -1406,8 +1500,31 @@ test('NURSERY: launches are re-measured, the dead leave, survivors stay', () => 
   at(130, 3, 60_000);
   assert.match(whyDrop([...n.values()][0], t0 + 130 * M)!, /only 3 holders/);
   n.clear();
-  plant(n, jt({ createdMs: t0, at: t0 + 9 * 60 * M }), t0 + 9 * 60 * M);
+  plant(n, jt({ createdMs: t0, at: t0 + 25 * 60 * M }), t0 + 25 * 60 * M);
   assert.equal(n.size, 0, 'too old for the nursery');
+});
+
+test('NAMES: a recycled name is counted by coin, and sinks a pick within its section', () => {
+  const ix = nameIndex([{ mint: 'A', symbol: 'KEKIUS' }, { mint: 'B', symbol: '$kekius ' }, { mint: 'B', symbol: 'Kekius' }, { mint: 'C', symbol: null }, { mint: 'D', symbol: 'Pilly' }]);
+  assert.equal(othersNamed(ix, 'A', 'KEKIUS'), 1);
+  assert.equal(othersNamed(ix, 'Z', 'kekius'), 2, 'a coin not in the index still sees both');
+  assert.equal(othersNamed(ix, 'D', 'PILLY'), 0);
+  assert.equal(othersNamed(ix, 'C', null), 0);
+  const row = (address: string, symbol: string, score: number): RadarRow => ({ address, symbol, name: null, kind: 'deep', stage: 'SPROUT', verdict: 'PROMISING', score, rank: 50, passed: true, ageDays: 2, marketCapUsd: 50_000, headline: null, locks: { shut: 10, total: 10, open: null } }) as unknown as RadarRow;
+  assert.deepEqual(buildPicks([], [row('A', 'KEKIUS', 90), row('D', 'Pilly', 50)], [], 20, Date.now(), ix).map((p) => [p.address, p.sameName]), [['D', 0], ['A', 1]]);
+});
+
+test('OVERNIGHT: old, deep, spread out and not already falling; unknown never passes', () => {
+  const now = 1_800_000_000_000;
+  const base = jt({ createdMs: now - 30 * 86_400_000, at: now, holderCount: 5_000, marketCapUsd: 900_000 });
+  const j = (o: Partial<JupToken> = {}): JupToken => ({ ...base, liquidityUsd: 60_000, top10Pct: 15, mintAuthorityActive: false, freezeAuthorityActive: false, suspicious: false, mayhem: false, h24: { ...base.h24, priceChange: 4 }, h1: { ...base.h1, priceChange: 0 }, ...o });
+  assert.equal(overnightRow(j(), now)?.ageDays, 30);
+  const bad: Array<Partial<JupToken>> = [
+    { createdMs: now - 6 * 86_400_000 }, { createdMs: null }, { liquidityUsd: 39_000 }, { liquidityUsd: null }, { holderCount: 900 }, { marketCapUsd: 6e6 },
+    { top10Pct: 30 }, { top10Pct: null }, { mintAuthorityActive: null }, { freezeAuthorityActive: true }, { suspicious: true },
+    { h24: { ...base.h24, priceChange: -25 } }, { h24: { ...base.h24, priceChange: null } }, { h1: { ...base.h1, priceChange: -12 } },
+  ];
+  for (const o of bad) assert.equal(overnightRow(j(o), now), null, JSON.stringify(o).slice(0, 60));
 });
 
 /* ── The "50% MIXED vs 30% WEAK" screenshot bug ────────────────────────── */
@@ -1539,12 +1656,12 @@ test('V2 Top Picks: one merged list, best first, only coins that currently pass'
     marketCapUsd: 1e6, liquidityUsd: 1e5, headline: 'h', checkedAt: 0, deepAt: 0,
   });
   const feedRow = (address: string, verdict: 'STRONG' | 'PROMISING', score: number, over: Partial<FeedRow> = {}): FeedRow => ({
-    address, symbol: address, name: null, ageMinutes: 5, marketCapEur: 9000, priceUsd: null, riskScore: 10, signal: 'NEUTRAL',
+    address, symbol: address, name: null, ageMinutes: 14 * 60, marketCapEur: 9000, priceUsd: null, riskScore: 10, signal: 'NEUTRAL',
     topReason: null, qualityScore: null, grade: 38, gem: false, rugVerdict: 'UNVERIFIED', liveState: 'UNKNOWN', graduated: false, holderCount: 40, curveProgressPct: 12,
-    narratives: [], twitter: null, tracked: false, early: { score, verdict, headline: 'x' }, insufficientData: false, unverified: true, scannedAt: 0, ...over,
+    narratives: [], twitter: null, tracked: false, early: { score, raw: score, verdict, headline: 'x' }, insufficientData: false, unverified: true, scannedAt: 0, ...over,
   });
   const gem = (address: string, status: 'ACTIVE' | 'DROPPED'): TrackedGem => ({
-    address, symbol: address, source: 'auto', spottedAt: 0, spottedMcap: 50_000, status, dropReason: null, stage: 'SPROUT',
+    address, symbol: address, source: 'auto', spottedAt: 0, bornAt: Date.now() - 30 * 3_600_000, spottedMcap: 50_000, status, dropReason: null, stage: 'SPROUT',
     verdict: 'STRONG', score: 80, lastMcap: 150_000, peakMcap: 150_000, lastCheckedAt: 0, nextCheckAt: 0, fired: [],
     events: [{ at: 0, text: '2× since spotted', tone: 'good' }], snapshots: [],
   });
@@ -1553,10 +1670,11 @@ test('V2 Top Picks: one merged list, best first, only coins that currently pass'
     [radar('CAND', 'CANDIDATE', 90), radar('WATCHY', 'WATCH', 60), radar('FAILED', 'NOT_A_HOLD', 30, false), radar('QUEUED', null, 0, true, 'quick'), radar('HELD', 'WATCH', 55)],
     [feedRow('SEEDY', 'STRONG', 70), feedRow('MEH', 'PROMISING', 50), feedRow('DUMPER', 'STRONG', 75, { liveState: 'DUMPING' }), feedRow('CAND', 'STRONG', 99)],
   );
-  assert.deepEqual(picks.map((p) => p.address), ['SEEDY', 'CAND', 'HELD', 'WATCHY'], 'early low caps lead, then the proven ones');
-  assert.deepEqual(picks.map((p) => p.lowCap), [true, false, false, false]);
-  const older = buildPicks([], [], [feedRow('MEH', 'PROMISING', 50, { ageMinutes: 12 })]);
-  assert.deepEqual(older.map((p) => p.address), ['MEH'], 'a launch still passing after 10 minutes is a pick; at 5 minutes it is not yet');
+  assert.deepEqual(picks.map((p) => p.address), ['SEEDY', 'MEH', 'CAND', 'HELD', 'WATCHY'], 'early low caps lead, then the proven ones');
+  assert.deepEqual(picks.map((p) => p.lowCap), [true, true, false, false, false]);
+  for (const ageMinutes of [1, 39, 11 * 60, null]) {
+    assert.equal(buildPicks([], [], [feedRow('KEK', 'STRONG', 89, { ageMinutes })]).length, 0, `never a pick at ${ageMinutes} min`);
+  }
   const many = buildPicks([], Array.from({ length: 30 }, (_, i) => radar(`R${i}`, 'CANDIDATE', 90)), [feedRow('TINY', 'STRONG', 66)]);
   assert.equal(many[0].address, 'TINY', 'bigger coins can never push an early low cap off the list');
   const held = picks.find((p) => p.address === 'HELD')!;

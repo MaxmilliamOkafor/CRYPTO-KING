@@ -81,6 +81,7 @@ export interface JupToken {
   h24: JupStats;
   /** 0–100 toward graduation; null when it can't be known (Mayhem, other pads). */
   curveProgressPct: number | null;
+  graduatedMs: number | null;
   /** When this record was fetched. */
   at: number;
 }
@@ -177,6 +178,7 @@ export function parseJupToken(x: unknown, now = Date.now()): JupToken | null {
     launchpad,
     graduated,
     createdMs: Number.isFinite(createdMs) ? createdMs : null,
+    graduatedMs: Date.parse(asString(pick(x, ['graduatedAt'])) ?? '') || null,
     holderCount: pos(asNumber(pick(x, ['holderCount']))),
     priceUsd,
     marketCapUsd: pos(asNumber(pick(x, ['mcap', 'fdv']))),
@@ -219,11 +221,12 @@ export function realBuyers(j: JupToken, w: JupStats): number | null {
 
 const cache = new Map<string, { j: JupToken | null; at: number }>();
 const TTL_MS = 45_000;
-const CACHE_MAX = 3000;
+const CACHE_MAX = 8000;
 
-/** lite-api is being retired in favour of api.jup.ag — try both, in order. */
-async function jupGet(path: string): Promise<unknown | null> {
-  for (const base of JUPITER.bases) {
+/** Each host has its own free limit: lists go to the second one first, which
+ *  leaves the first for re-measuring coins. Either covers for the other. */
+async function jupGet(path: string, second = false): Promise<unknown | null> {
+  for (const base of second ? [...JUPITER.bases].reverse() : JUPITER.bases) {
     const json = await fetchJson(base + path);
     if (json !== null) return json;
   }
@@ -274,14 +277,26 @@ export async function getJupToken(mint: string, fresh = false): Promise<JupToken
 /** The ~30 newest tokens on Solana, seconds old. null = request failed. */
 export async function fetchJupRecent(): Promise<JupToken[] | null> {
   if (MOCK_MODE || !JUPITER.enabled) return null;
-  const list = await jupGet('/tokens/v2/recent');
+  const list = await jupGet('/tokens/v2/recent', true);
   return Array.isArray(list) ? remember(list) : null;
 }
 
 /** Tokens with traction right now (100 per list). [] on failure. */
 export async function fetchJupList(list: string): Promise<JupToken[]> {
   if (MOCK_MODE || !JUPITER.enabled) return [];
-  return remember(await jupGet(`/tokens/v2/${list}?limit=100`));
+  return remember(await jupGet(`/tokens/v2/${list}?limit=100`, true));
+}
+
+/** Coins with exactly this symbol, biggest first. null = could not look. */
+export async function fetchSameName(symbol: string): Promise<JupToken[] | null> {
+  if (MOCK_MODE || !JUPITER.enabled) return null;
+  const list = await jupGet(`/tokens/v2/search?query=${encodeURIComponent(symbol)}`, true);
+  return Array.isArray(list) ? sameName(remember(list), symbol) : null;
+}
+
+export function sameName(list: JupToken[], symbol: string): JupToken[] {
+  const want = symbol.trim().toUpperCase();
+  return list.filter((t) => t.symbol?.trim().toUpperCase() === want).sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0));
 }
 
 /** Test hook. */

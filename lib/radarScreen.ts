@@ -44,6 +44,7 @@ export function quickScreen(j: JupToken, ageDays: number | null, t = LONG_HOLD):
     volume24hEur: j.h24.volumeUsd,
     lpStatus: 'unknown',
     sellSimulation: null,
+    priceChange5m: j.m5.priceChange,
     priceChange1h: j.h1.priceChange,
     priceChange6h: j.h6.priceChange,
     priceChange24h: j.h24.priceChange,
@@ -52,7 +53,7 @@ export function quickScreen(j: JupToken, ageDays: number | null, t = LONG_HOLD):
   });
   if (liq === null || liq < 2_500 || live.state === 'DEAD') return fail('Dead — liquidity gone or price collapsed.', true);
   if (ageDays === null) return fail('Age unknown.');
-  if (ageDays < t.radarMinAgeDays) return fail('Under an hour old — the Launches tab covers it.');
+  if (ageDays < t.radarMinAgeDays) return fail('Under 12 hours old — the Launches tab follows it until then.');
   if (ageDays > t.radarMaxAgeDays) return fail(`${Math.floor(ageDays)} days old — past the early window.`);
   if (mcap === null || mcap < t.radarMinMcapUsd) return fail('Market cap too small to trade.');
   if (mcap > t.radarMaxMcapUsd) return fail('Already big — the early run is done.');

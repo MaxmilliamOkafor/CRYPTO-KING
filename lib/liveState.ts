@@ -49,6 +49,8 @@ export function assessLiveState(market: MarketInfo | null, t = LIVE_STATE): Live
   if (dead) return { state: 'DEAD', reasons };
 
   /* DUMPING — actively bleeding or sells dominating. */
+  const m5 = market.priceChange5m ?? null;
+  if (m5 !== null && m5 <= t.dumpingDrop5mPct) reasons.push(`Price down ${Math.abs(Math.round(m5))}% in the last 5 minutes — falling fast.`);
   if (h1 !== null && h1 <= t.dumpingDropPct) {
     reasons.push(`Price down ${Math.abs(Math.round(h1))}% in the last hour — actively dumping.`);
   }

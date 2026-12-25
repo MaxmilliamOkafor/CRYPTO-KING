@@ -94,14 +94,17 @@ export const GMGN = {
  */
 export const LIVE_FEED = {
   enabled: true,
-  /** Panel refresh / sweep interval. Each sweep pulls the ~30 newest launches
-   *  (about 45 a minute are created) and re-checks up to 198 watched ones in
-   *  two batched requests, so nothing is missed and the free limit holds. */
-  pollIntervalMs: 10_000,
+  /** Panel refresh / sweep interval. Each sweep pulls the 30 newest launches
+   *  (they span about 40 seconds, so none slips through) and re-measures up to
+   *  198 watched ones. ~40 requests a minute, split over Jupiter's two free
+   *  hosts, which allow about 60 and 30. */
+  pollIntervalMs: 5_000,
   /** Drop coins older than this many minutes from the feed (keep it "fresh launches"). */
   maxAgeMinutes: 180,
   /** Feed cache size. */
-  maxRows: 60,
+  maxRows: 120,
+  /** Newest launches always listed, however little they have shown yet. */
+  newestRows: 60,
   /**
    * Desktop notification when a fresh launch scans at or below notifyMaxScore
    * (with the on-chain authority checks actually completed). Framed as "lower
@@ -166,7 +169,7 @@ export const ACTIVITY = {
 export const EARLY_LISTS = ['toptrending/1h', 'toporganicscore/1h', 'toptraded/1h', 'toptrending/5m', 'toptrending/6h', 'toporganicscore/6h'] as const;
 
 export const NURSERY = {
-  /** Read one traction list every N sweeps (N × 10 s) so coins launched before
+  /** Read one traction list every N sweeps (N × 5 s) so coins launched before
    *  the browser opened, or while it slept, are caught up on. */
   catchUpEverySweeps: 6,
   /** …and one on each of the first sweeps after a start. */
@@ -176,16 +179,18 @@ export const NURSERY = {
   historyEveryMinutes: 3,
   /** Coins with this many holders are re-measured twice as often. */
   hotHolders: 60,
-  maxAgeMinutes: 360,
-  maxSize: 900,
+  /** A full day: past the 12 hours a coin must survive before it can pass. */
+  maxAgeMinutes: 1440,
+  maxSize: 2000,
   /** Re-measured per sweep (99 per request). */
   recheckPerSweep: 198,
   /** [age below (min), re-measure every (min)] */
   schedule: [
-    [6, 1.5],
-    [30, 4],
-    [120, 10],
-    [100_000, 20],
+    [2, 0.4],
+    [6, 1],
+    [30, 3],
+    [120, 6],
+    [100_000, 12],
   ] as ReadonlyArray<readonly [number, number]>,
   /** [measured at age ≥ (min), needs at least this many holders] */
   minHolders: [
@@ -233,7 +238,7 @@ export const EARLY_GEM = {
   strongScore: 65,
   promisingScore: 45,
   /** Full checks of new launches per feed sweep (run in the background). */
-  fullChecksPerSweep: 2,
+  fullChecksPerSweep: 1,
   /** Max coins followed at once (oldest dropped ones fall off first). */
   maxTracked: 40,
   /** Re-check cadence by stage (minutes). */
@@ -245,6 +250,8 @@ export const EARLY_GEM = {
   /** Nothing passes before this age: bots buy the first seconds of everything,
    *  and scores were only ever tested from 3 minutes on. */
   minAgeToPassMinutes: 2.5,
+  /** Graduated faster than this = bought up by bots or insiders. */
+  instantGraduationMinutes: 2,
   /** Our own measurements must span this long before they count as a trend. */
   minTrendMinutes: 9,
   /** Lost this share of its holders on day one = people are getting out. */
@@ -311,9 +318,9 @@ export const LONG_HOLD = {
   /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
    *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
    *  by early conviction, 3+ days by the long-hold screen. */
-  radarMinAgeDays: 1 / 24, // from 1 hour: before that nobody can tell bots from people
+  radarMinAgeDays: 0.5, // 12 hours: younger coins nearly all die (lib/youth.ts)
   /** Watched coins re-screened per tick (99 per request). */
-  radarScreenPerTick: 200,
+  radarScreenPerTick: 400,
   radarMaxAgeDays: 21,
   /** Low on purpose: early gems sit at $12–30k with ~$5k in the pool. (💎 still
    *  needs $7.5k; below it a sale moves the price too much.) */
@@ -659,6 +666,8 @@ export const LIVE_STATE = {
   deadDropPct: -70,
   /** Price change ≤ this % (1h or 6h) = actively dumping. */
   dumpingDropPct: -30,
+  /** Price change ≤ this % in 5 minutes: the hourly figure can still look fine. */
+  dumpingDrop5mPct: -30,
   /** Sells > buys × this (1h) = holders exiting. */
   sellDominanceRatio: 1.8,
   /** Minimum 1h transactions before buy/sell flow is meaningful. */
@@ -679,6 +688,7 @@ export const KING_GRADE = {
   caps: {
     confirmedTrap: 10, // active mint/freeze auth, trap extension, honeypot, deployer-held LP
     highRisk: 15, // riskScore ≥ 60
+    rejected: 30, // under 3 days old and rejected by the early check
     onBondingCurve: 40, // dev/insiders can dump any second
     partialData: 50, // holders or LP not verified yet
     noGemPass: 79, // 80%+ is reserved for coins that passed the full background check

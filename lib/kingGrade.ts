@@ -3,6 +3,7 @@
  *
  * grade = safetyWeight·(100−risk) + qualityWeight·quality + coverageWeight·coverage%
  * then hard caps (config.KING_GRADE.caps) enforce strictness:
+ *   under 3h old → ≤15 · under 12h → ≤35 (lib/youth.ts)
  *   confirmed trap → ≤10 · risk ≥60 → ≤15 · on bonding curve → ≤40
  *   partial data → ≤50 · background check not passed → ≤79
  *
@@ -14,6 +15,9 @@
 import { KING_GRADE, GRADE_META } from '../config.ts';
 import { gemBackgroundCheck } from './gemCriteria.ts';
 import { assessLiveState } from './liveState.ts';
+import { capCurve } from './capCurve.ts';
+import { assessEarlyGem } from './earlyGem.ts';
+import { TOO_NEW_META, youth, type Youth } from './youth.ts';
 import type { QualityResult, RiskResult, TokenAnalysis } from './types.ts';
 
 export interface KingGrade {
@@ -21,6 +25,8 @@ export interface KingGrade {
   grade: number | null;
   /** Display bucket label (GEM GRADE / STRONG / MIXED / WEAK / AVOID). */
   label: string;
+  /** Set while the coin is under 12 hours old and nothing worse is wrong. */
+  tooNew: Youth | null;
   /** Which caps limited the grade, human-readable (empty = uncapped). */
   caps: string[];
   /** Component transparency for the details panel. */
@@ -31,7 +37,7 @@ const known = (v: unknown): boolean => v !== null && v !== undefined;
 
 export function computeKingGrade(a: TokenAnalysis, risk: RiskResult, quality: QualityResult): KingGrade {
   if (risk.insufficientData) {
-    return { grade: null, label: 'NO DATA', caps: [], parts: { safety: 0, quality: 0, coveragePct: 0 } };
+    return { grade: null, label: 'NO DATA', tooNew: null, caps: [], parts: { safety: 0, quality: 0, coveragePct: 0 } };
   }
 
   /* Audit coverage: 10 checks, each either verified or unknown. */
@@ -90,6 +96,12 @@ export function computeKingGrade(a: TokenAnalysis, risk: RiskResult, quality: Qu
   if (a.launch?.bondingCurveComplete === false) {
     applyCap(KING_GRADE.caps.onBondingCurve, 'still on the bonding curve — dev can dump any second.');
   }
+  const young = youth(a.identity.ageMinutes);
+  if (young) applyCap(young.ceiling, young.headline);
+  else if (a.identity.ageMinutes === null) applyCap(KING_GRADE.caps.partialData, 'its age is not known.');
+  // One coin, one answer: what the early check rejects can't be graded well here.
+  const early = (a.identity.ageMinutes ?? Infinity) < 3 * 1440 ? assessEarlyGem(a, risk, { history: a.seen ?? [] }) : null;
+  if (!young && early?.disqualifiers[0]) applyCap(KING_GRADE.caps.rejected, early.disqualifiers[0]);
   if (!known(a.holders?.largestNonLpWalletPct) || a.market === null || a.market.lpStatus === 'unknown') {
     applyCap(KING_GRADE.caps.partialData, 'holders/LP not verified yet — run the full scan.');
   }
@@ -97,28 +109,14 @@ export function computeKingGrade(a: TokenAnalysis, risk: RiskResult, quality: Qu
     applyCap(KING_GRADE.caps.noGemPass, '80%+ is reserved for coins that pass the full background check.');
   }
 
-  const grade = Math.round(Math.max(0, capCurve(raw, ceiling)));
+  // Under 3 days old the early score is the number shown everywhere else, so a
+  // clean contract can't lift this one above it.
+  const own = Math.round(Math.max(0, capCurve(raw, ceiling)));
+  const grade = early?.score != null ? Math.min(own, early.score) : own;
+  // "Too new" is for coins with nothing else against them; danger says so.
+  const waiting = young !== null && !confirmedTrap && risk.riskScore < 60 && live.state !== 'DEAD' && live.state !== 'DUMPING';
 
-  return { grade, label: gradeLabel(grade), caps, parts: { safety, quality: quality.qualityScore, coveragePct } };
-}
-
-/**
- * Map a raw score under a ceiling. MUST be monotonic: a better raw score can
- * never produce a lower grade.
- *
- * The previous version left raw ≤ ceiling untouched but squeezed raw > ceiling
- * into a band BELOW it — so under the 50% "unverified" cap, raw 49 showed 49%
- * while raw 51 showed ~28%. In the live feed that meant coins with MORE
- * positive signals (the Q10 ones) were shown as 30% WEAK next to plainer coins
- * at 50% MIXED. Now: identity up to a knee at 70% of the ceiling, then a
- * smooth compression of everything above it into (knee, ceiling]. Continuous,
- * strictly increasing, never above the ceiling, and no pile-up at the cap.
- */
-export function capCurve(raw: number, ceiling: number): number {
-  if (ceiling >= 100) return raw;
-  const knee = ceiling * 0.7;
-  if (raw <= knee) return raw;
-  return knee + (ceiling - knee) * ((Math.min(raw, 100) - knee) / (100 - knee));
+  return { grade, label: waiting ? TOO_NEW_META.label : early?.verdict === 'PROMISING' && grade >= 45 ? 'PROMISING' : gradeLabel(grade), tooNew: waiting ? young : null, caps, parts: { safety, quality: quality.qualityScore, coveragePct } };
 }
 
 export function gradeLabel(grade: number | null): string {

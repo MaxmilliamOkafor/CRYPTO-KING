@@ -6,6 +6,7 @@
 
 import { DISCLAIMER } from '../config.ts';
 import { assessExitReality } from '../lib/exitReality.ts';
+import { TOO_NEW_META, youth } from '../lib/youth.ts';
 import { computeKingGrade, gradeBlurb, gradeColors as gradeColorsPopup, gradeLabel } from '../lib/kingGrade.ts';
 import { assessLiveState, LIVE_STATE_META } from '../lib/liveState.ts';
 import { assessRugPotential, RUG_VERDICT_META } from '../lib/rugPotential.ts';
@@ -206,7 +207,7 @@ function render(analysis: TokenAnalysis, risk: RiskResult, quality: QualityResul
   const kg = computeKingGrade(analysis, risk, quality);
   const gc = gradeColorsPopup(kg.grade);
   const badge = $('signal-badge');
-  badge.textContent = kg.grade === null ? 'NO DATA' : gradeLabel(kg.grade);
+  badge.textContent = kg.label;
   badge.style.background = gc.color;
   badge.style.color = gc.textColor;
 
@@ -214,7 +215,7 @@ function render(analysis: TokenAnalysis, risk: RiskResult, quality: QualityResul
   fill.style.width = `${kg.grade ?? 0}%`;
   fill.style.background = gc.color;
   $('score-num').textContent = kg.grade === null ? '— no grade' : `${kg.grade}% King Grade`;
-  $('grade-blurb').textContent = gradeBlurb(kg.grade);
+  $('grade-blurb').textContent = kg.tooNew?.headline ?? gradeBlurb(kg.grade);
 
   renderStatusBanner(analysis, risk);
 
@@ -269,6 +270,13 @@ function renderStatusBanner(a: TokenAnalysis, risk: RiskResult): void {
   }
 
   const rug = assessRugPotential(a, risk);
+  const young = youth(a.identity.ageMinutes);
+  if (young && rug.verdict !== 'HIGH') {
+    el.style.background = TOO_NEW_META.color;
+    el.style.color = TOO_NEW_META.textColor;
+    el.append(strong('⏳ TOO NEW TO TRUST: do not read this as safe'));
+    return;
+  }
   const rm = RUG_VERDICT_META[rug.verdict];
   el.style.background = rm.color;
   el.style.color = rm.textColor;
@@ -375,7 +383,7 @@ async function showRecent(): Promise<void> {
       sym.textContent = row.symbol ?? `${row.address.slice(0, 4)}…${row.address.slice(-4)}`;
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = row.grade == null ? 'NO DATA' : `${row.grade}% ${gradeLabel(row.grade)}`;
+      badge.textContent = row.grade == null ? 'NO DATA' : `${row.grade}% ${row.label ?? gradeLabel(row.grade)}`;
       badge.style.background = gc.color;
       badge.style.color = gc.textColor;
       item.append(sym, badge);

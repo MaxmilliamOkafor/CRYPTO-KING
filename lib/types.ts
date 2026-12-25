@@ -12,6 +12,7 @@
  */
 
 /** Risk signal buckets. NOTE: CONSIDER/NEUTRAL mean "lower observed risk", never "buy". */
+import type { LockSummary } from './locks.ts';
 import type { Outcome } from './outcomeLedger.ts';
 
 export type Signal = 'AVOID' | 'HIGH_RISK' | 'WATCH' | 'CONSIDER' | 'NEUTRAL';
@@ -99,6 +100,8 @@ export interface MarketInfo {
   sellSimulation: SellSimulation | null;
   /* Live momentum — how an ALREADY-rugged / actively-dumping coin is detected.
      null = unknown (never treated as healthy). */
+  /** Optional: older fixtures predate it. */
+  priceChange5m?: number | null;
   priceChange1h: number | null;
   priceChange6h: number | null;
   priceChange24h: number | null;
@@ -157,6 +160,8 @@ export interface LaunchInfo {
   mayhem?: boolean;
   /** false = still on the bonding curve — ultra-early, pre-AMM. */
   bondingCurveComplete: boolean | null;
+  /** Minutes from creation to graduation; null = not graduated or not known. */
+  graduatedAfterMinutes?: number | null;
   /** true = banned/flagged on its own launch platform. */
   bannedOnPlatform: boolean | null;
   /** Platform comment count. No open source provides it any more. */
@@ -201,6 +206,8 @@ export type SourceStatus = 'ok' | 'partial' | 'unavailable' | 'mock' | 'disabled
 
 /** Everything the scorer needs, aggregated by the background worker. */
 export interface TokenAnalysis {
+  /** Our own earlier measurements of it, oldest first. */
+  seen?: GemSnapshot[];
   /** Independent auditor's verdict (RugCheck), when a full scan fetched it. */
   audit?: { rugged: boolean | null; flags: string[] } | null;
   /** Who is actually trading it (Jupiter). Optional: fixtures predate it. */
@@ -277,6 +284,8 @@ export interface RecentToken {
   signal: Signal;
   /** King Grade 0–100% (higher = better) — the consistent headline metric. */
   grade: number | null;
+  /** Its word ("TOO NEW", "STRONG"…). Absent on rows saved before 3.3. */
+  label?: string;
   insufficientData: boolean;
   updatedAt: number; // epoch ms
 }
@@ -359,14 +368,17 @@ export interface LongHoldResult {
 
 /** SEED < 24h · SPROUT 1–3 days · ROOTED 3+ days (long-hold rules take over). */
 export type GemStage = 'SEED' | 'SPROUT' | 'ROOTED';
-export type EarlyVerdict = 'STRONG' | 'PROMISING' | 'WEAK' | 'REJECT' | 'NO_DATA';
+/** TOO_NEW: looks good, but under 12 hours old, when nearly all of them still die (lib/youth.ts). */
+export type EarlyVerdict = 'STRONG' | 'PROMISING' | 'TOO_NEW' | 'WEAK' | 'REJECT' | 'NO_DATA';
 
 /** "Early Conviction" for a coin in its first days (lib/earlyGem.ts). */
 export interface EarlyGemResult {
   stage: GemStage;
   verdict: EarlyVerdict;
-  /** 0–100, higher = stronger early evidence. null = no data. */
+  /** 0–100, higher = stronger early evidence; held down while the coin is too young. null = no data. */
   score: number | null;
+  /** The same before the age limit: only for choosing which launches to keep watching. */
+  raw: number | null;
   pillars: LongHoldPillar[];
   disqualifiers: string[];
   /** A disqualifier that ends the thesis for a HOLDER (not just "don't enter
@@ -409,6 +421,8 @@ export interface TrackedGem {
   peakMcap: number | null;
   lastCheckedAt: number;
   nextCheckAt: number;
+  /** Rug routes confirmed shut at the last check. */
+  locks?: LockSummary;
   /** Alert kinds already fired (each fires once). */
   fired: string[];
   /** Latest first, capped. */
@@ -449,6 +463,8 @@ export interface RadarRow {
   verdict: LongHoldTier | EarlyVerdict | null;
   /** Deep rows: Staying Power / Early Conviction %. */
   score: number | null;
+  /** Rug routes confirmed shut (deep rows). */
+  locks?: LockSummary;
   /** Quick-screen rank 0–100 (every row). */
   rank: number;
   /** Deep rows: passed (CANDIDATE/WATCH/STRONG/PROMISING). Quick rows: true. */
@@ -571,7 +587,7 @@ export interface HealthRow {
   note: string | null;
 }
 export type PicksResponse =
-  | { ok: true; picks: import('./picks.ts').PickRow[]; watching: number; scannedLaunches: number; sweptAt: number | null }
+  | { ok: true; picks: import('./picks.ts').PickRow[]; overnight: import('./overnight.ts').OvernightRow[]; watching: number; scannedLaunches: number; sweptAt: number | null }
   | { ok: false; error: string };
 export type HealthResponse = { ok: true; sources: HealthRow[] } | { ok: false; error: string };
 
@@ -595,6 +611,7 @@ export type BgRequest =
   | { type: 'GET_LIVE_FEED' }
   /** Resolve DEX pair addresses → base token mints (DEXTools inline badges). */
   | { type: 'RESOLVE_PAIRS'; pairAddresses: string[] }
+  | { type: 'SAME_NAME'; address: string; symbol: string }
   | { type: 'WATCH_TOKEN'; address: string; symbol: string | null }
   | { type: 'UNWATCH_TOKEN'; address: string }
   | { type: 'GET_WATCHLIST' }
@@ -662,7 +679,9 @@ export interface FeedRow {
   tracked: boolean;
   /** 🌱 Launch score (lib/earlyGem.ts) — what the feed SHOWS for coins not
    *  fully scanned yet, instead of an audit grade capped by missing data. */
-  early: { score: number | null; verdict: EarlyVerdict; headline: string | null } | null;
+  /** Under 12 hours old with nothing worse against it. */
+  tooNew?: boolean;
+  early: { score: number | null; raw: number | null; verdict: EarlyVerdict; headline: string | null } | null;
   insufficientData: boolean;
   /** true = key checks (holders / LP) not yet verified — score is a floor, not a verdict. */
   unverified: boolean;
@@ -711,6 +730,11 @@ export type XBuzzResponse =
   | { ok: true; buzz: { tweetCount: number; notableAuthors: string[]; query: string } | null; hasToken: boolean }
   | { ok: false; error: string };
 
+/** Coins sharing one symbol; `others` leaves out the coin asked about. */
+export type SameNameResponse =
+  | { ok: true; others: number; biggest: { address: string; marketCapUsd: number | null } | null; isBiggest: boolean }
+  | { ok: false; error: string };
+
 export type ResolvePairsResponse =
-  | { ok: true; tokens: Record<string, { address: string; symbol: string | null }> }
+  | { ok: true; tokens: Record<string, { address: string; symbol: string | null; liquidityUsd?: number | null }> }
   | { ok: false; error: string };

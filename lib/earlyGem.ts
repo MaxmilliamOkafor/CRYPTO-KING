@@ -15,10 +15,13 @@
  * this narrows the field, it doesn't pick winners.
  */
 
+import { hasOwnXAccount } from './socials.ts';
 import { EARLY_GEM } from '../config.ts';
 import { assessFlow, holderPace } from './activity.ts';
+import { capCurve } from './capCurve.ts';
 import { assessLiveState } from './liveState.ts';
 import type { EarlyGemResult, EarlyVerdict, GemPortfolioRow, GemSnapshot, GemStage, LongHoldPillar, RiskResult, TokenAnalysis, TrackedGem } from './types.ts';
+import { settled, TOO_NEW_META, youth } from './youth.ts';
 
 export interface EarlyInputs {
   /** Our own snapshots (oldest first) — empty at first sight. */
@@ -97,7 +100,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   /* ── 1. Community (25): is there anyone here, and somewhere to gather? ── */
   const cm = acc(25);
   const so = a.socials;
-  const has = { site: Boolean(so?.website), x: Boolean(so?.twitter), tg: Boolean(so?.telegram) };
+  const has = { site: Boolean(so?.website), x: hasOwnXAccount(so?.twitter), tg: Boolean(so?.telegram) };
   if (has.site) cm.score += 6;
   if (has.x) cm.score += 5;
   if (has.tg) cm.score += 4;
@@ -105,6 +108,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   else if (has.site && has.x) cm.good.push('Has a website and X.');
   else if (!has.site && !has.x && !has.tg) cm.bad.push('No website, X or Telegram of its own — nowhere for a community to form.');
   else cm.bad.push(`Missing ${[!has.site && 'website', !has.x && 'X', !has.tg && 'Telegram'].filter(Boolean).join(', ')}.`);
+  if (so?.twitter && !has.x) cm.bad.push("Its X link is just somebody's post, not an account run by this coin.");
   if (holders === null) cm.unknown.push('holder count');
   else {
     cm.score += holders >= 1000 ? 10 : holders >= 500 ? 8 : holders >= 250 ? 6 : holders >= 100 ? 4 : holders >= 40 ? 2 : 0;
@@ -146,8 +150,15 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   const mo = acc(30);
   const prog = L?.curveProgressPct ?? null;
   if (L?.bondingCurveComplete === true) {
-    mo.score += 8;
-    mo.good.push('Graduated off its bonding curve — buyers carried it all the way.');
+    // Filled within minutes = the launcher's own wallets or bots, not a crowd:
+    // 23 of 29 such launches lost 80%+ in the next 7 minutes.
+    const took = L.graduatedAfterMinutes ?? null;
+    if (took !== null && took < t.instantGraduationMinutes) {
+      mo.bad.push(`Filled its whole bonding curve in ${took < 1 ? `${Math.max(1, Math.round(took * 60))} seconds` : `${took.toFixed(1)} minutes`}: that is bots or insiders, not a crowd.`);
+    } else {
+      mo.score += 8;
+      mo.good.push('Graduated off its bonding curve.');
+    }
   } else if (prog === null) mo.unknown.push('curve progress');
   else {
     mo.score += prog >= 60 ? 7 : prog >= 35 ? 5 : prog >= 15 ? 3 : prog >= 6 ? 1 : 0;
@@ -240,12 +251,18 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   const falling = (a.market?.priceChange24h ?? 0) <= -t.fallingPct;
   const tooNew = ageHours !== null && ageHours * 60 < t.minAgeToPassMinutes;
   const total = pillars.reduce((s, p) => s + p.score, 0);
-  const score = tooNew ? Math.min(total, t.promisingScore - 1) : total;
+  const raw = tooNew ? Math.min(total, t.promisingScore - 1) : total;
+  const young = youth(a.identity.ageMinutes);
+  // Unknown age is treated as young: it has not shown that it can last.
+  // Rejected is rejected: no good-looking number next to it.
+  const limit = Math.min(young?.ceiling ?? (ageHours === null ? 35 : 100), dq.length > 0 ? 30 : 100);
+  const score = Math.round(capCurve(raw, limit));
   const coreVerified = m?.mintAuthorityActive === false && m?.freezeAuthorityActive === false && top10 !== null && whale !== null;
 
   let verdict: EarlyVerdict;
   if (risk.insufficientData) verdict = 'NO_DATA';
   else if (dq.length > 0) verdict = 'REJECT';
+  else if (raw >= t.promisingScore && !settled(ageHours)) verdict = 'TOO_NEW';
   else if (score >= t.strongScore && coreVerified && !farmer && !falling) verdict = 'STRONG';
   else if (score >= t.promisingScore) verdict = 'PROMISING';
   else verdict = 'WEAK';
@@ -254,12 +271,13 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     stage: stageForAge(ageHours),
     verdict,
     score: verdict === 'NO_DATA' ? null : score,
+    raw: verdict === 'NO_DATA' ? null : raw,
     pillars,
     disqualifiers: dq,
     hardBreak: dq.length > 0 && !softOnly,
     // Evidence of people first — it's what the one-line summary shows.
     strengths: [...mo.good, ...cv.good, ...cm.good, ...fl.good],
-    concerns: [...(tooNew ? ['Under 3 minutes old — the first buyers are mostly bots. Re-measured shortly.'] : []), ...(falling ? [`Down ${Math.abs(Math.round(a.market?.priceChange24h ?? 0))}% in 24h — wait for it to hold a level.`] : []), ...pillars.flatMap((p) => p.bad)],
+    concerns: [...(young ? [young.headline] : ageHours === null ? ['Its age is not known, so it cannot pass.'] : []), ...(tooNew ? ['Under 3 minutes old — the first buyers are mostly bots. Re-measured shortly.'] : []), ...(falling ? [`Down ${Math.abs(Math.round(a.market?.priceChange24h ?? 0))}% in 24h — wait for it to hold a level.`] : []), ...pillars.flatMap((p) => p.bad)],
     unverified: pillars.flatMap((p) => p.unknown),
     ageHours,
     curveProgressPct: prog,
@@ -335,6 +353,7 @@ export const GEM_STAGE_META: Record<GemStage | 'DROPPED', { label: string; color
 export const EARLY_VERDICT_META: Record<EarlyVerdict, { label: string; color: string; textColor: string }> = {
   STRONG: { label: '🌱 STRONG EARLY SIGNALS', color: '#d4a017', textColor: '#1b1b18' },
   PROMISING: { label: '🌿 PROMISING', color: '#46a758', textColor: '#ffffff' },
+  TOO_NEW: TOO_NEW_META,
   WEAK: { label: 'WEAK', color: '#f76b15', textColor: '#ffffff' },
   REJECT: { label: '⛔ REJECT', color: '#e5484d', textColor: '#ffffff' },
   NO_DATA: { label: 'NO DATA', color: '#3a3f4c', textColor: '#e6e8ee' },

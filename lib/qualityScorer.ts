@@ -14,6 +14,7 @@
  * Nulls score zero — unknowns are never treated as positives.
  */
 
+import { hasOwnXAccount } from './socials.ts';
 import { QUALITY_LIMITS, QUALITY_WEIGHTS } from '../config.ts';
 import type { QualityResult, RiskReason, TokenAnalysis } from './types.ts';
 
@@ -69,7 +70,7 @@ export function scoreQuality(a: TokenAnalysis, w: QWeights = QUALITY_WEIGHTS, l:
   /* Socials */
   const s = a.socials;
   if (s?.verified === true) hit(w.verifiedSocials, 'Verified website/Twitter/Telegram.');
-  if (s && s.website && s.twitter && s.telegram) {
+  if (s && s.website && hasOwnXAccount(s.twitter) && s.telegram) {
     hit(w.fullSocialPresence, 'Full social presence (site + Twitter + Telegram).');
   }
 

@@ -21,6 +21,9 @@
  */
 
 import type { FeedRow, RadarRow, TrackedGem } from './types.ts';
+import type { LockSummary } from './locks.ts';
+import { settled } from './youth.ts';
+import { othersNamed } from './names.ts';
 
 export interface PickRow {
   address: string;
@@ -39,10 +42,14 @@ export interface PickRow {
   headline: string | null;
   /** Tracked coins only: market cap now ÷ when spotted. */
   multiple: number | null;
-  /** Under a day old and under $100k — the early-entry section. */
+  /** 12 hours to a week old and under $100k: early, but past the hours when nearly all die. */
   lowCap: boolean;
+  /** Rug routes confirmed shut; null = not fully checked yet. */
+  locks: LockSummary | null;
   /** true = full background check done (tiers 1–2). */
   deepChecked: boolean;
+  /** How many other recent coins use this name (lib/names.ts). */
+  sameName: number;
 }
 
 const TOP = new Set(['CANDIDATE', 'STRONG']);
@@ -55,14 +62,16 @@ function launchReason(feed: FeedRow[], address: string): string | null {
   return (f.holderCount != null && !/holders/.test(f.early.headline) ? `${f.holderCount.toLocaleString('en-US')} holders · ` : '') + f.early.headline;
 }
 
-export const LOW_CAP = { maxMcapUsd: 100_000, maxAgeHours: 24 };
+export const fullyLocked = (p: Pick<PickRow, 'locks'>): boolean => p.locks !== null && p.locks.open === null;
 
-export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[], max = 20, now = Date.now()): PickRow[] {
-  const out = new Map<string, Omit<PickRow, 'lowCap'>>();
+export const LOW_CAP = { maxMcapUsd: 100_000, maxAgeHours: 7 * 24 };
+
+export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[], max = 20, now = Date.now(), names: Map<string, Set<string>> = new Map()): PickRow[] {
+  const out = new Map<string, Omit<PickRow, 'lowCap' | 'sameName'>>();
 
   // Radar: deep-checked young coins (1–21 days).
   for (const r of radar) {
-    if (r.kind !== 'deep' || !r.passed || r.verdict === null || !PASS.has(r.verdict)) continue;
+    if (r.kind !== 'deep' || !r.passed || r.verdict === null || !PASS.has(r.verdict) || !settled(r.ageDays !== null ? r.ageDays * 24 : null)) continue;
     out.set(r.address, {
       address: r.address,
       symbol: r.symbol,
@@ -74,6 +83,7 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       marketCapUsd: r.marketCapUsd,
       ageHours: r.ageDays !== null ? r.ageDays * 24 : null,
       headline: r.headline,
+      locks: r.locks ?? null,
       multiple: null,
       deepChecked: true,
     });
@@ -86,6 +96,8 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
     const last = g.snapshots[g.snapshots.length - 1];
     if (last?.dead) continue;
     const seen = out.get(g.address); // its radar row, if it has one
+    const ageHours = g.bornAt != null ? (now - g.bornAt) / 3_600_000 : (seen?.ageHours ?? null);
+    if (!settled(ageHours)) continue;
     const event = g.events[0]?.text ?? null;
     out.set(g.address, {
       address: g.address,
@@ -96,9 +108,10 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       verdict: g.verdict,
       stage: g.stage,
       marketCapUsd: g.lastMcap,
-      ageHours: g.bornAt != null ? (now - g.bornAt) / 3_600_000 : (seen?.ageHours ?? null),
+      ageHours,
       // "Spotted at $X" says nothing about WHY — prefer the reason it passed.
       headline: event?.startsWith('Spotted') ? (seen?.headline ?? launchReason(feed, g.address) ?? event) : event,
+      locks: g.locks ?? seen?.locks ?? null,
       multiple: g.lastMcap !== null && g.spottedMcap > 0 ? g.lastMcap / g.spottedMcap : null,
       deepChecked: true,
     });
@@ -108,7 +121,7 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
   for (const f of feed) {
     if (out.has(f.address)) continue;
     if (f.insufficientData || f.liveState === 'DEAD' || f.liveState === 'DUMPING' || f.rugVerdict === 'HIGH') continue;
-    if (!f.early || !(f.early.verdict === 'STRONG' || (f.early.verdict === 'PROMISING' && (f.ageMinutes ?? 0) >= 10))) continue;
+    if (!f.early || !(f.early.verdict === 'STRONG' || f.early.verdict === 'PROMISING') || !settled(f.ageMinutes !== null ? f.ageMinutes / 60 : null)) continue;
     out.set(f.address, {
       address: f.address,
       symbol: f.symbol,
@@ -120,13 +133,21 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       marketCapUsd: f.marketCapEur,
       ageHours: f.ageMinutes !== null ? f.ageMinutes / 60 : null,
       headline: launchReason(feed, f.address),
+      locks: null,
       multiple: null,
       deepChecked: false,
     });
   }
 
   const ranked = [...out.values()]
-    .map((p): PickRow => ({ ...p, lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours }))
+    .map((p): PickRow => ({ ...p, sameName: othersNamed(names, p.address, p.symbol), lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours }))
     .sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1));
-  return [...ranked.filter((p) => p.lowCap).slice(0, max), ...ranked.filter((p) => !p.lowCap).slice(0, max)];
+  // Every rug route confirmed shut comes first; low caps lead within each half,
+  // and coins with a recycled name go to the end of it.
+  const half = (locked: boolean): PickRow[] => {
+    const l = ranked.filter((p) => fullyLocked(p) === locked);
+    const list = [...l.filter((p) => p.lowCap).slice(0, max), ...l.filter((p) => !p.lowCap).slice(0, max)];
+    return [...list.filter((p) => p.sameName === 0), ...list.filter((p) => p.sameName > 0)];
+  };
+  return [...half(true), ...half(false)];
 }

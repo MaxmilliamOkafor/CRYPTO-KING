@@ -38,7 +38,7 @@ export function planPosition(
   t = SIZING,
 ): SizingPlan {
   if (stage === 'reject') {
-    return { maxUsd: 0, headline: 'Max size: $0 — this coin fails its checks.', notes: [] };
+    return { maxUsd: 0, headline: 'Max size: $0 — this coin does not pass its checks.', notes: [] };
   }
   if (bankrollUsd === null || !(bankrollUsd > 0)) {
     return {

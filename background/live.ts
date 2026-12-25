@@ -41,8 +41,8 @@ export interface LiveDeps {
 interface Coin extends Followed {
   s: LiveSeries;
   /** Latest answer of each price source and when it last CHANGED. */
-  dex: { mcap: number; at: number } | null;
-  jup: { mcap: number; at: number } | null;
+  dex: { mcap: number; price: number | null; at: number } | null;
+  jup: { mcap: number; price: number | null; at: number } | null;
   /** Detail record already added to the series. */
   detailAt: number;
   changedAt: number;
@@ -122,10 +122,11 @@ export function createLive(deps: LiveDeps) {
   }
 
   /** The figure that moved last is the fresher one, whichever source it came from. */
-  function mcapOf(c: Coin): number | null {
-    if (c.dex && c.jup) return c.dex.at >= c.jup.at ? c.dex.mcap : c.jup.mcap;
-    return c.dex?.mcap ?? c.jup?.mcap ?? null;
+  function freshest(c: Coin): Coin['dex'] {
+    if (c.dex && c.jup) return c.dex.at >= c.jup.at ? c.dex : c.jup;
+    return c.dex ?? c.jup;
   }
+  const mcapOf = (c: Coin): number | null => freshest(c)?.mcap ?? null;
 
   async function pollPrices(): Promise<void> {
     if (pricing || coins.size === 0) return;
@@ -136,14 +137,14 @@ export function createLive(deps: LiveDeps) {
       if (got) lastPriceOk = now;
       for (const c of coins.values()) {
         const m = got?.get(c.address);
-        if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, at: now };
+        if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, price: m.priceUsd, at: now };
         const j = peekJupToken(c.address);
         const fresh = j && j.at > c.detailAt ? j : null;
         if (fresh) {
           c.detailAt = fresh.at;
           c.symbol ??= fresh.symbol;
           if (fresh.marketCapUsd === null) c.jup = null;
-          else if (!c.jup || c.jup.mcap !== fresh.marketCapUsd) c.jup = { mcap: fresh.marketCapUsd, at: fresh.at };
+          else if (!c.jup || c.jup.mcap !== fresh.marketCapUsd) c.jup = { mcap: fresh.marketCapUsd, price: fresh.priceUsd, at: fresh.at };
           // Jupiter saying "no price, empty pool" outranks a stale DexScreener price.
           if (fresh.marketCapUsd === null && fresh.graduated !== false && (fresh.liquidityUsd ?? 1e9) < 100) c.dex = null;
         }
@@ -264,6 +265,7 @@ export function createLive(deps: LiveDeps) {
         address: c.address,
         symbol: c.symbol,
         source: c.source,
+        priceUsd: mcap === null ? null : (freshest(c)?.price ?? null),
         mcap,
         move: mcap !== null && m0 && overMin >= 1 ? (mcap / m0 - 1) * 100 : null,
         overMin,

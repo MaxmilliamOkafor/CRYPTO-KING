@@ -21,12 +21,13 @@
  * then DOM fallback (Solscan links near the token header).
  */
 
-import { DISCLAIMER, EARLY_GEM, EXIT_REALITY, INLINE_BADGES, LIVE_FEED, MOCK_MODE } from '../config.ts';
+import { DISCLAIMER, EARLY_GEM, EXIT_REALITY, INLINE_BADGES, LIVE_FEED, MOCK_MODE, PRICES } from '../config.ts';
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { checkLocks, summarizeLocks } from '../lib/locks.ts';
 import { fullyLocked } from '../lib/picks.ts';
 import type { OvernightRow } from '../lib/overnight.ts';
 import type { NightScore } from '../lib/nightLog.ts';
+import { fmtPrice, priceTitle } from '../lib/price.ts';
 import { SETTLE_HOURS, TOO_NEW_META, type Youth } from '../lib/youth.ts';
 import { computeKingGrade, gradeBlurb, gradeColors, gradeLabel } from '../lib/kingGrade.ts';
 import { assessEarlyGem, EARLY_VERDICT_META, GEM_STAGE_META } from '../lib/earlyGem.ts';
@@ -54,6 +55,7 @@ import type {
   LongHoldResponse,
   LongHoldResult,
   PicksResponse,
+  PricesResponse,
   RadarResponse,
   QualityResult,
   ResolvePairsResponse,
@@ -428,7 +430,9 @@ const STYLES = `
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
   .divider { margin: 8px 2px 4px; padding-top: 6px; border-top: 1px dashed #333a48; color: #8b93a3; font-size: 10.5px; }
   .hold { color: #9fb0c8; font-size: 10px; font-weight: 600; }
-  .price { color: #6fd08c; font-size: 10px; font-weight: 700; }
+  .price { color: #6fd08c; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; padding: 0 3px; white-space: nowrap; transition: background .6s; }
+  .price.up { background: #1f5a37; transition: none; } .price.down { background: #6a2323; color: #ffd0d2; transition: none; } .price.stale { color: #8a91a0; }
+  .head .price { font-size: 14px; }
   .new-flash { background: #2f6df6; color: #fff; font-size: 8.5px; font-weight: 800; padding: 1px 4px; border-radius: 4px; letter-spacing: .04em; animation: newpulse 1s ease-in-out infinite; }
   @keyframes newpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
   .qchip { background: #143024; color: #6fd08c; border: 1px solid #245c3f; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 5px; }
@@ -1122,7 +1126,7 @@ function updateLiveList(): void {
           <span class="si-main">
             <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ''}${gem ? '💎 ' : ''}${r.tracked ? '<span title="Followed by the gem tracker">🌱</span> ' : ''}${esc(sym)}${rugTag}
               <span class="age">${esc(ageShort(r.ageMinutes))}</span>
-              ${r.priceUsd !== null ? `<span class="price">${esc(fmtPrice(r.priceUsd))}</span>` : ''}
+              ${priceTag(r.address, r.priceUsd)}
               ${r.marketCapEur !== null ? `<span class="mcap">${esc(eurShort(r.marketCapEur))}</span>` : ''}
               ${r.holderCount !== null ? `<span class="hold" title="Holders">👥 ${r.holderCount.toLocaleString('en-US')}</span>` : ''}
               ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">⛽ ${Math.round(r.curveProgressPct)}%</span>` : ''}
@@ -1182,6 +1186,52 @@ function setTabCount(name: string, n: number): void {
   if (el) el.textContent = n > 0 ? String(n) : '';
 }
 
+/* ── 💲 Current price, everywhere a coin is shown ─────────────────────────
+   Any element with data-price="<address>" is kept up to date while visible. */
+const priceNow = new Map<string, { p: number; at: number }>();
+
+function priceTag(address: string, known: number | null = null): string {
+  if (known !== null && known > 0 && !priceNow.has(address)) priceNow.set(address, { p: known, at: 0 });
+  const v = priceNow.get(address);
+  return `<span class="price" data-price="${esc(address)}"${v ? ` title="${esc(priceTitle(v.p))}"` : ''}>${v ? esc(fmtPrice(v.p)) : '$…'}</span>`;
+}
+
+let askingPrices = false;
+function refreshPrices(): void {
+  if (!shadow || collapsed || document.hidden || askingPrices) return;
+  const on = [...shadow.querySelectorAll<HTMLElement>('[data-price]')].filter((el) => el.offsetParent !== null);
+  const want = [...new Set(on.map((el) => el.dataset.price!))].slice(0, PRICES.maxCoins);
+  if (want.length === 0) return;
+  askingPrices = true;
+  chrome.runtime.sendMessage({ type: 'GET_PRICES', addresses: want }, (res: PricesResponse | undefined) => {
+    askingPrices = false;
+    if (chrome.runtime.lastError || !res?.ok || !shadow) return;
+    const now = Date.now();
+    const was = new Map(want.map((a) => [a, priceNow.get(a)]));
+    for (const [a, v] of Object.entries(res.prices)) priceNow.set(a, v);
+    shadow.querySelectorAll<HTMLElement>('[data-price]').forEach((el) => {
+      const a = el.dataset.price!;
+      if (!was.has(a)) return;
+      const v = priceNow.get(a);
+      if (!v) {
+        el.textContent = 'no price';
+        return;
+      }
+      const old = was.get(a)?.p;
+      el.textContent = fmtPrice(v.p);
+      const age = Math.round((now - v.at) / 1000);
+      const stale = age * 1000 > PRICES.staleMs;
+      el.classList.toggle('stale', stale);
+      el.title = `${priceTitle(v.p)}${stale ? ` · ${v.at ? `${age}s old` : 'from the last scan'}, no newer price yet` : ''}`;
+      if (old !== undefined && old !== v.p) {
+        el.classList.add(v.p > old ? 'up' : 'down');
+        setTimeout(() => el.classList.remove('up', 'down'), 600);
+      }
+    });
+  });
+}
+setInterval(refreshPrices, PRICES.everyMs);
+
 /** 🏆 Top Picks — tracked gems + radar + strong launches, merged, best first. */
 /** The list's own record, from what it really listed. */
 function nightRecordHtml(scores: NightScore[]): string {
@@ -1190,14 +1240,14 @@ function nightRecordHtml(scores: NightScore[]): string {
 }
 
 function overnightHtml(rows: OvernightRow[], scores: NightScore[]): string {
-  const head = `<div class="divider">🌙 Steadiest overnight${rows.length ? ` (${rows.length})` : ''}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. Of 72 coins this old and deep, none halved in about 20 hours, but on average they came back at 0.99×: they held, they didn't grow. Nothing here can sell for you while you sleep, so set a stop-loss where you trade.</div>${nightRecordHtml(scores)}`;
+  const head = `<div class="divider">🌙 Steadiest overnight${rows.length ? ` (${rows.length})` : ''}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. 😌 <b>Calm</b> ones come first. We tested 270 coins this old over 49 nights: calm ones fell 20% or more about 5% of the time, busier ones about 16%. On average neither grew overnight, so this list is for not losing, not for profit. Nothing here can sell for you while you sleep: set a stop-loss where you trade.</div>${nightRecordHtml(scores)}`;
   if (rows.length === 0) return head + '<div class="scan-empty">None confirmed yet. Three are fully checked each minute.</div>';
   return head + rows
     .map((r) => {
       const c = r.change24hPct;
       return `<div class="scan-item" data-addr="${esc(r.address)}">
         <span class="mini-badge" style="background:#26345a;color:#cfdcff">🌙 ${Math.floor(r.ageDays)}d</span>
-        <span class="si-main"><span class="si-sym">${esc(r.symbol ?? short(r.address))} <span class="lh-tier" style="background:#232833;color:#8fe0a6">🔒 all locks</span></span>
+        <span class="si-main"><span class="si-sym">${esc(r.symbol ?? short(r.address))} <span class="lh-tier" style="background:#232833;color:#8fe0a6">🔒 all locks</span> ${priceTag(r.address)} <span class="lh-tier" style="background:#232833;color:${r.calm ? '#8fe0a6' : '#c9b56a'}" title="${r.calm ? 'Up 7% or less today and little traded' : 'Up more than 7% today, or heavily traded'}">${r.calm ? '😌 calm' : '🌊 busy'}</span></span>
           <span class="si-reason">${esc(eurShort(r.marketCapUsd))} cap · ${esc(eurShort(r.liquidityUsd))} pool · ${r.holders.toLocaleString('en-US')} holders${c === null ? '' : ` · ${c >= 0 ? '+' : ''}${c.toFixed(0)}% in 24h`}</span></span>
         <button class="copy follow" data-follow="${esc(r.address)}" title="Follow it live under ⚡ My coins">⚡</button>
         <button class="copy" data-copy="${esc(r.address)}" title="Copy token address">⧉</button>
@@ -1252,10 +1302,10 @@ function refreshPicksBox(): void {
           <div class="scan-item${p.tier === 1 ? ' gem' : ''}" data-addr="${esc(p.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? '—' : `${p.score}%`}</span>
             <span class="si-main">
-              <span class="si-sym">${p.source === 'tracked' ? '<span title="You are tracking this coin">💼</span> ' : ''}${esc(p.symbol ?? short(p.address))}
+              <span class="si-sym">${p.source === 'tracked' ? '<span title="You are tracking this coin">💼</span> ' : ''}${esc(p.symbol ?? short(p.address))} ${priceTag(p.address)}
                 <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc(sm.label)}</span>
                 ${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc(m.label.replace(/^[^A-Za-z]+/, ''))}</span>` : ''}
-                <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? '#8fe0a6' : '#c9b56a'}" title="${p.deepChecked ? 'Full background check done' : 'Launch score only — click to run the full check'}">${p.deepChecked ? '✓ checked' : '🌱 launch score'}</span>${p.locks ? ` <span class="lh-tier" style="background:#232833;color:${p.locks.open ? '#c9b56a' : '#8fe0a6'}" title="${esc(p.locks.open ? `Not confirmed: ${p.locks.open}` : 'Every rug route checked is shut')}">${p.locks.open ? '🔓' : '🔒'} ${p.locks.shut}/${p.locks.total}</span>` : ''}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">👥 name used by ${p.sameName} other${p.sameName === 1 ? '' : 's'}</span>` : ''}</span>
+                <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? '#8fe0a6' : '#c9b56a'}" title="${p.deepChecked ? 'Full background check done' : 'Launch score only — click to run the full check'}">${p.deepChecked ? '✓ checked' : '🌱 launch score'}</span>${p.locks ? ` <span class="lh-tier" style="background:#232833;color:${p.locks.open ? '#c9b56a' : '#8fe0a6'}" title="${esc(p.locks.open ? `Not confirmed: ${p.locks.open}` : 'Every rug route checked is shut')}">${p.locks.open ? '🔓' : '🔒'} ${p.locks.shut}/${p.locks.total}${p.locks.open ? ` · not confirmed: ${esc(p.locks.open.charAt(0).toLowerCase() + p.locks.open.slice(1))}` : ''}</span>` : ''}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">👥 name used by ${p.sameName} other${p.sameName === 1 ? '' : 's'}</span>` : ''}</span>
               <span class="si-reason">${esc(meta)}${meta && p.headline ? ' · ' : ''}${esc(p.headline ?? '')}</span>
             </span>
             ${p.source === 'tracked' ? '' : `<button class="copy follow" data-follow="${esc(p.address)}" title="Follow it live under ⚡ My coins">⚡</button>`}
@@ -1351,7 +1401,7 @@ function refreshRadarBox(force: boolean): void {
           <div class="scan-item${top ? ' gem' : ''}" data-addr="${esc(r.address)}">
             ${badge}
             <span class="si-main">
-              <span class="si-sym">${esc(r.symbol ?? short(r.address))}${tag}</span>
+              <span class="si-sym">${esc(r.symbol ?? short(r.address))} ${priceTag(r.address)}${tag}</span>
               <span class="si-reason">${esc(r.kind === 'quick' ? (r.headline ?? meta) : `${meta}${meta && r.headline ? ' · ' : ''}${r.headline ?? ''}`)}</span>
             </span>
             <button class="copy" data-copy="${esc(r.address)}" title="Copy token address">⧉</button>
@@ -1615,17 +1665,6 @@ function refreshWatchlistBox(): void {
       });
     });
   });
-}
-
-/** Meme-style price: $0.0₄1337 — compresses long leading-zero runs. */
-function fmtPrice(v: number): string {
-  if (v <= 0) return '';
-  if (v >= 1) return `$${v.toFixed(v >= 100 ? 2 : 4)}`;
-  const s = v.toFixed(20);
-  const m = s.match(/^0\.(0*)(\d{1,4})/);
-  if (!m) return `$${v.toPrecision(3)}`;
-  const zeros = m[1].length;
-  return zeros >= 4 ? `$0.0(${zeros})${m[2]}` : `$0.${m[1]}${m[2]}`;
 }
 
 /** A tiny 𝕏 link per row: the coin's own account if it has one, else a live
@@ -1971,6 +2010,7 @@ function render(analysis: TokenAnalysis, risk: RiskResult, quality: QualityResul
       <span class="badge" style="background:${gc.color};color:${gc.textColor}">${esc(kg.label)}</span>
       <span class="score">${kg.grade === null ? '—' : `${kg.grade}%`}</span>
       <span class="sym" title="${esc(analysis.identity.address)}">${esc(sym)}</span>
+      ${priceTag(analysis.identity.address, analysis.market?.priceEur ?? null)}
       ${mock ? '<span class="mock">MOCK</span>' : ''}
       <button class="copy" data-copy="${esc(analysis.identity.address)}" title="Copy token address">⧉</button>
     </div>

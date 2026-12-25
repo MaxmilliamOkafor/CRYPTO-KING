@@ -314,6 +314,7 @@ var LIVE = {
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
 };
+var PRICES = { everyMs: 2e3, maxCoins: 90, staleMs: 6e4 };
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -825,6 +826,21 @@ function gemBackgroundCheck(a, risk, quality) {
 // lib/picks.ts
 var fullyLocked = (p) => p.locks !== null && p.locks.open === null;
 var LOW_CAP = { maxMcapUsd: 1e5, maxAgeHours: 7 * 24 };
+
+// lib/price.ts
+function fmtPrice(v) {
+  if (!(v > 0)) return "";
+  if (v >= 1) return `$${v.toFixed(v >= 100 ? 2 : 4)}`;
+  const [digits, exp] = v.toExponential(3).split("e");
+  const d = digits.replace(".", "");
+  const zeros = -Number(exp) - 1;
+  if (zeros < 0) return "$1.0000";
+  return zeros >= 4 ? `$0.0(${zeros})${d}` : `$0.${"0".repeat(zeros)}${d}`;
+}
+function priceTitle(v) {
+  if (!(v > 0)) return "";
+  return v >= 1 ? `$${v}` : `$${v.toFixed(Math.min(20, 5 - Math.floor(Math.log10(v)))).replace(/0+$/, "")}`;
+}
 
 // lib/kingGrade.ts
 var known = (v) => v !== null && v !== void 0;
@@ -1426,10 +1442,11 @@ var LIVE_STYLES = `
   .lv-row + .lv-row { border-top-color: #232833; }
   .lv-row.LIMIT, .lv-row.EXIT { border-color: #8a1f1f; background: #221214; }
   .lv-row.PROFIT { border-color: #8a6a10; background: #211b0e; }
-  .lv-top { display: flex; align-items: center; gap: 7px; }
-  .lv-sym { font-weight: 800; font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+  .lv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+  .lv-sym { font-weight: 800; font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; flex: none; }
   .lv-sym:hover { text-decoration: underline; }
   .lv-cap { font-weight: 700; font-size: 12.5px; font-variant-numeric: tabular-nums; border-radius: 5px; padding: 0 4px; transition: background .6s; }
+  .lv-price { font-weight: 800; font-size: 12.5px; color: #6fd08c; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .lv-cap.up { background: #1f5a37; transition: none; } .lv-cap.down { background: #6a2323; transition: none; }
   .lv-move { font-size: 11px; font-variant-numeric: tabular-nums; } .lv-good { color: #6fd08c; } .lv-bad { color: #ff8589; }
   .lv-spark { margin-left: auto; flex: none; }
@@ -1483,7 +1500,7 @@ function sparkSvg(v) {
   const lo = Math.min(...v);
   const span = Math.max(...v) - lo || 1;
   const pts = v.map((y, i) => `${(i / (v.length - 1) * 70).toFixed(1)},${(17 - (y - lo) / span * 16).toFixed(1)}`).join(" ");
-  return `<svg width="70" height="18" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "#6fd08c" : "#ff8589"}" stroke-width="1.5"/></svg>`;
+  return `<svg width="56" height="18" viewBox="0 0 70 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "#6fd08c" : "#ff8589"}" stroke-width="1.5"/></svg>`;
 }
 function factsHtml(c) {
   const f = [];
@@ -1503,7 +1520,8 @@ function posHtml(c) {
   const x = p.x;
   const money = p.valueUsd !== null && p.amountUsd !== null ? ` \xB7 $${p.amountUsd.toLocaleString("en-US")} \u2192 <b>$${p.valueUsd.toLocaleString("en-US", { maximumFractionDigits: p.valueUsd < 100 ? 2 : 0 })}</b>` : "";
   const sell = c.sellImpactPct !== null ? ` \xB7 selling ${p.amountUsd !== null ? "it all" : "$100"} now loses ${c.sellImpactPct.toFixed(1)}% to the pool` : "";
-  return `\u{1F4BC} Bought at ${cap(p.entryMcap)}${x === null ? "" : ` \xB7 <b class="${x >= 1 ? "lv-good" : "lv-bad"}">${x >= 2 ? `${x.toFixed(1)}\xD7` : signed((x - 1) * 100)}</b>`}${money}${sell}`;
+  const then = c.priceUsd !== null && c.mcap ? ` (${fmtPrice(c.priceUsd * p.entryMcap / c.mcap)})` : "";
+  return `\u{1F4BC} Bought at ${cap(p.entryMcap)}${then}${x === null ? "" : ` \xB7 <b class="${x >= 1 ? "lv-good" : "lv-bad"}">${x >= 2 ? `${x.toFixed(1)}\xD7` : signed((x - 1) * 100)}</b>`}${money}${sell}`;
 }
 function scoreLine(s) {
   const what = { EXIT: "empty-pool alerts", WARN: "heads-ups" };
@@ -1544,8 +1562,8 @@ function createLivePane(getRoot, open) {
       if (!r) {
         r = document.createElement("div");
         r.dataset.a = c.address;
-        r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-cap"></span><span class="lv-move"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
-          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div class="lv-facts"></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
+        r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-price"></span><span class="lv-cap"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
+          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div><div class="lv-move"></div><div class="lv-facts"></div></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
         const row = r;
         r.querySelector(".lv-sym").addEventListener("click", () => open(c.address));
         r.querySelector(".lv-buy").addEventListener("click", () => {
@@ -1566,6 +1584,7 @@ function createLivePane(getRoot, open) {
       const cls = `lv-row ${c.call.kind}`;
       if (r.className !== cls) r.className = cls;
       set(".lv-sym", esc(c.symbol ?? `${c.address.slice(0, 4)}\u2026`));
+      set(".lv-price", c.priceUsd === null ? "" : fmtPrice(c.priceUsd)).title = c.priceUsd === null ? "" : `Price now: ${priceTitle(c.priceUsd)}`;
       const capEl = set(".lv-cap", c.mcap === null ? "\u2014" : cap(c.mcap));
       capEl.title = c.changedAt ? `Price last moved ${ago(v.at - c.changedAt)} ago` : "";
       const prev = lastCap.get(c.address);
@@ -1949,7 +1968,9 @@ var STYLES = `
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
   .divider { margin: 8px 2px 4px; padding-top: 6px; border-top: 1px dashed #333a48; color: #8b93a3; font-size: 10.5px; }
   .hold { color: #9fb0c8; font-size: 10px; font-weight: 600; }
-  .price { color: #6fd08c; font-size: 10px; font-weight: 700; }
+  .price { color: #6fd08c; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; padding: 0 3px; white-space: nowrap; transition: background .6s; }
+  .price.up { background: #1f5a37; transition: none; } .price.down { background: #6a2323; color: #ffd0d2; transition: none; } .price.stale { color: #8a91a0; }
+  .head .price { font-size: 14px; }
   .new-flash { background: #2f6df6; color: #fff; font-size: 8.5px; font-weight: 800; padding: 1px 4px; border-radius: 4px; letter-spacing: .04em; animation: newpulse 1s ease-in-out infinite; }
   @keyframes newpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
   .qchip { background: #143024; color: #6fd08c; border: 1px solid #245c3f; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 5px; }
@@ -2486,7 +2507,7 @@ function updateLiveList() {
           <span class="si-main">
             <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ""}${gem ? "\u{1F48E} " : ""}${r.tracked ? '<span title="Followed by the gem tracker">\u{1F331}</span> ' : ""}${esc2(sym)}${rugTag}
               <span class="age">${esc2(ageShort(r.ageMinutes))}</span>
-              ${r.priceUsd !== null ? `<span class="price">${esc2(fmtPrice(r.priceUsd))}</span>` : ""}
+              ${priceTag(r.address, r.priceUsd)}
               ${r.marketCapEur !== null ? `<span class="mcap">${esc2(eurShort(r.marketCapEur))}</span>` : ""}
               ${r.holderCount !== null ? `<span class="hold" title="Holders">\u{1F465} ${r.holderCount.toLocaleString("en-US")}</span>` : ""}
               ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">\u26FD ${Math.round(r.curveProgressPct)}%</span>` : ""}
@@ -2527,18 +2548,59 @@ function setTabCount(name, n) {
   const el = shadow?.querySelector(`.tab-n[data-n="${name}"]`);
   if (el) el.textContent = n > 0 ? String(n) : "";
 }
+var priceNow = /* @__PURE__ */ new Map();
+function priceTag(address, known2 = null) {
+  if (known2 !== null && known2 > 0 && !priceNow.has(address)) priceNow.set(address, { p: known2, at: 0 });
+  const v = priceNow.get(address);
+  return `<span class="price" data-price="${esc2(address)}"${v ? ` title="${esc2(priceTitle(v.p))}"` : ""}>${v ? esc2(fmtPrice(v.p)) : "$\u2026"}</span>`;
+}
+var askingPrices = false;
+function refreshPrices() {
+  if (!shadow || collapsed || document.hidden || askingPrices) return;
+  const on = [...shadow.querySelectorAll("[data-price]")].filter((el) => el.offsetParent !== null);
+  const want = [...new Set(on.map((el) => el.dataset.price))].slice(0, PRICES.maxCoins);
+  if (want.length === 0) return;
+  askingPrices = true;
+  chrome.runtime.sendMessage({ type: "GET_PRICES", addresses: want }, (res) => {
+    askingPrices = false;
+    if (chrome.runtime.lastError || !res?.ok || !shadow) return;
+    const now2 = Date.now();
+    const was = new Map(want.map((a) => [a, priceNow.get(a)]));
+    for (const [a, v] of Object.entries(res.prices)) priceNow.set(a, v);
+    shadow.querySelectorAll("[data-price]").forEach((el) => {
+      const a = el.dataset.price;
+      if (!was.has(a)) return;
+      const v = priceNow.get(a);
+      if (!v) {
+        el.textContent = "no price";
+        return;
+      }
+      const old = was.get(a)?.p;
+      el.textContent = fmtPrice(v.p);
+      const age = Math.round((now2 - v.at) / 1e3);
+      const stale = age * 1e3 > PRICES.staleMs;
+      el.classList.toggle("stale", stale);
+      el.title = `${priceTitle(v.p)}${stale ? ` \xB7 ${v.at ? `${age}s old` : "from the last scan"}, no newer price yet` : ""}`;
+      if (old !== void 0 && old !== v.p) {
+        el.classList.add(v.p > old ? "up" : "down");
+        setTimeout(() => el.classList.remove("up", "down"), 600);
+      }
+    });
+  });
+}
+setInterval(refreshPrices, PRICES.everyMs);
 function nightRecordHtml(scores) {
   if (scores.length === 0) return '<div class="night-rec">\u{1F4D3} This list marks itself: each coin is looked up again 8 and 24 hours after it was listed. No results yet.</div>';
   return `<div class="night-rec">\u{1F4D3} <b>How this list has really done</b>${scores.map((s) => `<br>After ${s.hours}h: ${s.checked} checked \xB7 <b>${s.up}</b> up \xB7 ${s.halved} halved \xB7 average <b>${s.average.toFixed(2)}\xD7</b>`).join("")}${scores[0].checked < 30 ? "<br>Too few to judge yet (30+ needed)." : ""}</div>`;
 }
 function overnightHtml(rows, scores) {
-  const head = `<div class="divider">\u{1F319} Steadiest overnight${rows.length ? ` (${rows.length})` : ""}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. Of 72 coins this old and deep, none halved in about 20 hours, but on average they came back at 0.99\xD7: they held, they didn't grow. Nothing here can sell for you while you sleep, so set a stop-loss where you trade.</div>${nightRecordHtml(scores)}`;
+  const head = `<div class="divider">\u{1F319} Steadiest overnight${rows.length ? ` (${rows.length})` : ""}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. \u{1F60C} <b>Calm</b> ones come first. We tested 270 coins this old over 49 nights: calm ones fell 20% or more about 5% of the time, busier ones about 16%. On average neither grew overnight, so this list is for not losing, not for profit. Nothing here can sell for you while you sleep: set a stop-loss where you trade.</div>${nightRecordHtml(scores)}`;
   if (rows.length === 0) return head + '<div class="scan-empty">None confirmed yet. Three are fully checked each minute.</div>';
   return head + rows.map((r) => {
     const c = r.change24hPct;
     return `<div class="scan-item" data-addr="${esc2(r.address)}">
         <span class="mini-badge" style="background:#26345a;color:#cfdcff">\u{1F319} ${Math.floor(r.ageDays)}d</span>
-        <span class="si-main"><span class="si-sym">${esc2(r.symbol ?? short(r.address))} <span class="lh-tier" style="background:#232833;color:#8fe0a6">\u{1F512} all locks</span></span>
+        <span class="si-main"><span class="si-sym">${esc2(r.symbol ?? short(r.address))} <span class="lh-tier" style="background:#232833;color:#8fe0a6">\u{1F512} all locks</span> ${priceTag(r.address)} <span class="lh-tier" style="background:#232833;color:${r.calm ? "#8fe0a6" : "#c9b56a"}" title="${r.calm ? "Up 7% or less today and little traded" : "Up more than 7% today, or heavily traded"}">${r.calm ? "\u{1F60C} calm" : "\u{1F30A} busy"}</span></span>
           <span class="si-reason">${esc2(eurShort(r.marketCapUsd))} cap \xB7 ${esc2(eurShort(r.liquidityUsd))} pool \xB7 ${r.holders.toLocaleString("en-US")} holders${c === null ? "" : ` \xB7 ${c >= 0 ? "+" : ""}${c.toFixed(0)}% in 24h`}</span></span>
         <button class="copy follow" data-follow="${esc2(r.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>
         <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
@@ -2581,10 +2643,10 @@ function refreshPicksBox() {
           <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc2(p.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? "\u2014" : `${p.score}%`}</span>
             <span class="si-main">
-              <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc2(p.symbol ?? short(p.address))}
+              <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc2(p.symbol ?? short(p.address))} ${priceTag(p.address)}
                 <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span>
                 ${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
-                <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? "#8fe0a6" : "#c9b56a"}" title="${p.deepChecked ? "Full background check done" : "Launch score only \u2014 click to run the full check"}">${p.deepChecked ? "\u2713 checked" : "\u{1F331} launch score"}</span>${p.locks ? ` <span class="lh-tier" style="background:#232833;color:${p.locks.open ? "#c9b56a" : "#8fe0a6"}" title="${esc2(p.locks.open ? `Not confirmed: ${p.locks.open}` : "Every rug route checked is shut")}">${p.locks.open ? "\u{1F513}" : "\u{1F512}"} ${p.locks.shut}/${p.locks.total}</span>` : ""}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">\u{1F465} name used by ${p.sameName} other${p.sameName === 1 ? "" : "s"}</span>` : ""}</span>
+                <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? "#8fe0a6" : "#c9b56a"}" title="${p.deepChecked ? "Full background check done" : "Launch score only \u2014 click to run the full check"}">${p.deepChecked ? "\u2713 checked" : "\u{1F331} launch score"}</span>${p.locks ? ` <span class="lh-tier" style="background:#232833;color:${p.locks.open ? "#c9b56a" : "#8fe0a6"}" title="${esc2(p.locks.open ? `Not confirmed: ${p.locks.open}` : "Every rug route checked is shut")}">${p.locks.open ? "\u{1F513}" : "\u{1F512}"} ${p.locks.shut}/${p.locks.total}${p.locks.open ? ` \xB7 not confirmed: ${esc2(p.locks.open.charAt(0).toLowerCase() + p.locks.open.slice(1))}` : ""}</span>` : ""}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">\u{1F465} name used by ${p.sameName} other${p.sameName === 1 ? "" : "s"}</span>` : ""}</span>
               <span class="si-reason">${esc2(meta)}${meta && p.headline ? " \xB7 " : ""}${esc2(p.headline ?? "")}</span>
             </span>
             ${p.source === "tracked" ? "" : `<button class="copy follow" data-follow="${esc2(p.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>`}
@@ -2658,7 +2720,7 @@ function refreshRadarBox(force) {
           <div class="scan-item${top ? " gem" : ""}" data-addr="${esc2(r.address)}">
             ${badge}
             <span class="si-main">
-              <span class="si-sym">${esc2(r.symbol ?? short(r.address))}${tag}</span>
+              <span class="si-sym">${esc2(r.symbol ?? short(r.address))} ${priceTag(r.address)}${tag}</span>
               <span class="si-reason">${esc2(r.kind === "quick" ? r.headline ?? meta : `${meta}${meta && r.headline ? " \xB7 " : ""}${r.headline ?? ""}`)}</span>
             </span>
             <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
@@ -2874,15 +2936,6 @@ function refreshWatchlistBox() {
       });
     });
   });
-}
-function fmtPrice(v) {
-  if (v <= 0) return "";
-  if (v >= 1) return `$${v.toFixed(v >= 100 ? 2 : 4)}`;
-  const s = v.toFixed(20);
-  const m = s.match(/^0\.(0*)(\d{1,4})/);
-  if (!m) return `$${v.toPrecision(3)}`;
-  const zeros = m[1].length;
-  return zeros >= 4 ? `$0.0(${zeros})${m[2]}` : `$0.${m[1]}${m[2]}`;
 }
 function xIconLink(twitter, symbol, address) {
   if (twitter) {
@@ -3129,6 +3182,7 @@ function render(analysis, risk, quality, mock) {
       <span class="badge" style="background:${gc.color};color:${gc.textColor}">${esc2(kg.label)}</span>
       <span class="score">${kg.grade === null ? "\u2014" : `${kg.grade}%`}</span>
       <span class="sym" title="${esc2(analysis.identity.address)}">${esc2(sym)}</span>
+      ${priceTag(analysis.identity.address, analysis.market?.priceEur ?? null)}
       ${mock ? '<span class="mock">MOCK</span>' : ""}
       <button class="copy" data-copy="${esc2(analysis.identity.address)}" title="Copy token address">\u29C9</button>
     </div>

@@ -807,6 +807,9 @@ export const LIVE = {
   checkAfterMinutes: [15, 60, 360, 1440],
 } as const;
 
+/** 💲 Current prices in every list: one request per 30 coins on screen. */
+export const PRICES = { everyMs: 2_000, maxCoins: 90, staleMs: 60_000 } as const;
+
 export const SIGNALS = {
   staleMs: 6 * 60_000,
   deadLiquidityUsd: 100,

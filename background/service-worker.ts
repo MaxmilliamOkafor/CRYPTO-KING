@@ -23,6 +23,7 @@ import {
   LIVE_FEED,
   LONG_HOLD,
   MOCK_MODE,
+  PRICES,
   NURSERY,
   EARLY_LISTS,
   OUTCOME_LEDGER,
@@ -51,6 +52,7 @@ import { due, plant, prune, type Nursery, type Seedling } from '../lib/nursery.t
 import {
   fetchDexscreenerNewSolana,
   fetchDexscreenerToken,
+  fetchLivePrices,
   fetchDexscreenerBoostedSolana,
   fetchPairBaseTokens,
 } from '../lib/dexscreenerClient.ts';
@@ -91,6 +93,7 @@ import type {
   GemsResponse,
   HealthResponse,
   PicksResponse,
+  PricesResponse,
   LiveFeedResponse,
   LiveViewResponse,
   LongHoldAccuracyResponse,
@@ -185,6 +188,7 @@ async function handle(
   | GemsResponse
   | HealthResponse
   | PicksResponse
+  | PricesResponse
   | LiveViewResponse
 > {
   switch (msg.type) {
@@ -235,6 +239,8 @@ async function handle(
     }
     case 'GET_ACCURACY':
       return { ok: true, accuracy: computeAccuracy(await loadLedger()) };
+    case 'GET_PRICES':
+      return getPrices(msg.addresses);
     case 'GET_RADAR':
       return getRadar(false);
     case 'RUN_RADAR':
@@ -1088,6 +1094,43 @@ async function lookUpNamesakes(symbols: Array<string | null>): Promise<void> {
   }
 }
 
+/* 💲 Current prices for whatever is on screen. Shared by every open tab. */
+const priceCache = new Map<string, { p: number | null; at: number; asked: number }>();
+let priceAsk: Promise<void> | null = null;
+
+async function getPrices(addresses: unknown): Promise<PricesResponse> {
+  const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === 'string' && BASE58_RE.test(a)) : [])].slice(0, PRICES.maxCoins);
+  await priceAsk; // another tab may be asking for the same coins right now
+  const due = want.filter((a) => Date.now() - (priceCache.get(a)?.asked ?? 0) >= PRICES.everyMs * 0.75);
+  if (due.length) {
+    priceAsk = (async () => {
+      for (let i = 0; i < due.length; i += 30) {
+        const part = due.slice(i, i + 30);
+        const got = await fetchLivePrices(part);
+        const now = Date.now();
+        for (const a of part) {
+          const old = priceCache.get(a);
+          const p = got?.get(a)?.priceUsd ?? null;
+          priceCache.set(a, p !== null ? { p, at: now, asked: now } : { p: old?.p ?? null, at: old?.at ?? 0, asked: now });
+        }
+      }
+    })().finally(() => (priceAsk = null));
+    await priceAsk;
+  }
+  const prices: Record<string, { p: number; at: number }> = {};
+  for (const a of want) {
+    const d = priceCache.get(a);
+    const j = peekJupToken(a);
+    // Whichever source is newer. A coin still on its bonding curve is often only known to Jupiter.
+    const jup = j?.priceUsd ? { p: j.priceUsd, at: j.at } : null;
+    const dex = d?.p ? { p: d.p, at: d.at } : null;
+    const best = dex && jup ? (dex.at >= jup.at ? dex : jup) : (dex ?? jup);
+    if (best) prices[a] = best;
+  }
+  if (priceCache.size > 2_000) for (const [a, v] of priceCache) if (Date.now() - v.asked > 60_000) priceCache.delete(a);
+  return { ok: true, prices };
+}
+
 /** Every name in use that we know of → the coins using it. */
 async function knownNames(): Promise<Map<string, Set<string>>> {
   return nameIndex([
@@ -1100,7 +1143,7 @@ async function knownNames(): Promise<Map<string, Set<string>>> {
 /** The overnight list exactly as the user sees it. */
 async function shownOvernight(names?: Map<string, Set<string>>): Promise<OvernightRow[]> {
   const ix = names ?? (await knownNames());
-  return (await loadOvernight()).rows.filter((r) => othersNamed(ix, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows);
+  return (await loadOvernight()).rows.filter((r) => othersNamed(ix, r.address, r.symbol) === 0).sort((a, b) => Number(b.calm) - Number(a.calm)).slice(0, OVERNIGHT.maxRows);
 }
 
 /* 🌙 Older, deeper coins with every lock shut (lib/overnight.ts). */

@@ -7,6 +7,7 @@
  */
 
 import type { AlertScore } from '../lib/alertLog.ts';
+import { fmtPrice, priceTitle } from '../lib/price.ts';
 import { CALL_META, type CallKind } from '../lib/signals.ts';
 import type { ClosedPosition, LiveCoin, LiveView, LiveViewResponse } from '../lib/types.ts';
 
@@ -15,10 +16,11 @@ export const LIVE_STYLES = `
   .lv-row + .lv-row { border-top-color: #232833; }
   .lv-row.LIMIT, .lv-row.EXIT { border-color: #8a1f1f; background: #221214; }
   .lv-row.PROFIT { border-color: #8a6a10; background: #211b0e; }
-  .lv-top { display: flex; align-items: center; gap: 7px; }
-  .lv-sym { font-weight: 800; font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+  .lv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+  .lv-sym { font-weight: 800; font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; flex: none; }
   .lv-sym:hover { text-decoration: underline; }
   .lv-cap { font-weight: 700; font-size: 12.5px; font-variant-numeric: tabular-nums; border-radius: 5px; padding: 0 4px; transition: background .6s; }
+  .lv-price { font-weight: 800; font-size: 12.5px; color: #6fd08c; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .lv-cap.up { background: #1f5a37; transition: none; } .lv-cap.down { background: #6a2323; transition: none; }
   .lv-move { font-size: 11px; font-variant-numeric: tabular-nums; } .lv-good { color: #6fd08c; } .lv-bad { color: #ff8589; }
   .lv-spark { margin-left: auto; flex: none; }
@@ -79,7 +81,7 @@ function sparkSvg(v: number[]): string {
   const lo = Math.min(...v);
   const span = Math.max(...v) - lo || 1;
   const pts = v.map((y, i) => `${((i / (v.length - 1)) * 70).toFixed(1)},${(17 - ((y - lo) / span) * 16).toFixed(1)}`).join(' ');
-  return `<svg width="70" height="18" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? '#6fd08c' : '#ff8589'}" stroke-width="1.5"/></svg>`;
+  return `<svg width="56" height="18" viewBox="0 0 70 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? '#6fd08c' : '#ff8589'}" stroke-width="1.5"/></svg>`;
 }
 
 function factsHtml(c: LiveCoin): string {
@@ -101,7 +103,8 @@ function posHtml(c: LiveCoin): string {
   const x = p.x;
   const money = p.valueUsd !== null && p.amountUsd !== null ? ` · $${p.amountUsd.toLocaleString('en-US')} → <b>$${p.valueUsd.toLocaleString('en-US', { maximumFractionDigits: p.valueUsd < 100 ? 2 : 0 })}</b>` : '';
   const sell = c.sellImpactPct !== null ? ` · selling ${p.amountUsd !== null ? 'it all' : '$100'} now loses ${c.sellImpactPct.toFixed(1)}% to the pool` : '';
-  return `💼 Bought at ${cap(p.entryMcap)}${x === null ? '' : ` · <b class="${x >= 1 ? 'lv-good' : 'lv-bad'}">${x >= 2 ? `${x.toFixed(1)}×` : signed((x - 1) * 100)}</b>`}${money}${sell}`;
+  const then = c.priceUsd !== null && c.mcap ? ` (${fmtPrice((c.priceUsd * p.entryMcap) / c.mcap)})` : '';
+  return `💼 Bought at ${cap(p.entryMcap)}${then}${x === null ? '' : ` · <b class="${x >= 1 ? 'lv-good' : 'lv-bad'}">${x >= 2 ? `${x.toFixed(1)}×` : signed((x - 1) * 100)}</b>`}${money}${sell}`;
 }
 
 function scoreLine(s: AlertScore): string {
@@ -155,8 +158,8 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
       if (!r) {
         r = document.createElement('div');
         r.dataset.a = c.address;
-        r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-cap"></span><span class="lv-move"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
-          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div class="lv-facts"></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
+        r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-price"></span><span class="lv-cap"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
+          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div><div class="lv-move"></div><div class="lv-facts"></div></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
         const row = r;
         r.querySelector('.lv-sym')!.addEventListener('click', () => open(c.address));
         r.querySelector('.lv-buy')!.addEventListener('click', () => {
@@ -177,6 +180,7 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
       const cls = `lv-row ${c.call.kind}`;
       if (r.className !== cls) r.className = cls;
       set('.lv-sym', esc(c.symbol ?? `${c.address.slice(0, 4)}…`));
+      set('.lv-price', c.priceUsd === null ? '' : fmtPrice(c.priceUsd)).title = c.priceUsd === null ? '' : `Price now: ${priceTitle(c.priceUsd)}`;
       const capEl = set('.lv-cap', c.mcap === null ? '—' : cap(c.mcap));
       capEl.title = c.changedAt ? `Price last moved ${ago(v.at - c.changedAt)} ago` : '';
       const prev = lastCap.get(c.address);

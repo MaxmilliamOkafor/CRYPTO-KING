@@ -12,6 +12,7 @@ import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { GRADE_META, KING_GRADE, LIVE_FEED } from '../config.ts';
 import { capCurve } from '../lib/capCurve.ts';
 import { isNamesake, nameIndex, othersNamed } from '../lib/names.ts';
+import { fmtPrice, priceTitle } from '../lib/price.ts';
 import { nightDue, nightScore, noteListed } from '../lib/nightLog.ts';
 import { overnightRow } from '../lib/overnight.ts';
 import { checkLocks, summarizeLocks } from '../lib/locks.ts';
@@ -1519,6 +1520,16 @@ test('NAMES: a recycled name is counted by coin, and sinks a pick within its sec
   assert.deepEqual(buildPicks([], [row('A', 'KEKIUS', 90), row('D', 'Pilly', 50)], [], 20, Date.now(), ix).map((p) => [p.address, p.sameName]), [['D', 0], ['A', 1]]);
 });
 
+test('PRICE: tiny prices count their zeros', () => {
+  assert.equal(fmtPrice(0.000001337), '$0.0(5)1337');
+  assert.equal(fmtPrice(0.00004521), '$0.0(4)4521');
+  assert.equal(fmtPrice(0.000512), '$0.0005120');
+  assert.equal(fmtPrice(0.42), '$0.4200');
+  assert.equal(fmtPrice(12.5), '$12.5000');
+  assert.equal(fmtPrice(0), '');
+  assert.equal(priceTitle(0.000001337), '$0.000001337');
+});
+
 test('NIGHT LOG: the list is marked on what it really listed, dead coins included', () => {
   const H = 3_600_000;
   const rows = [{ address: 'A', symbol: 'A', marketCapUsd: 100 }, { address: 'B', symbol: 'B', marketCapUsd: 200 }];
@@ -1539,6 +1550,8 @@ test('OVERNIGHT: old, deep, spread out and not already falling; unknown never pa
   const base = jt({ createdMs: now - 30 * 86_400_000, at: now, holderCount: 5_000, marketCapUsd: 900_000 });
   const j = (o: Partial<JupToken> = {}): JupToken => ({ ...base, liquidityUsd: 60_000, top10Pct: 15, mintAuthorityActive: false, freezeAuthorityActive: false, suspicious: false, mayhem: false, h24: { ...base.h24, priceChange: 4 }, h1: { ...base.h1, priceChange: 0 }, ...o });
   assert.equal(overnightRow(j(), now)?.ageDays, 30);
+  const day = (priceChange: number, volumeUsd: number | null) => overnightRow(j({ h24: { ...base.h24, priceChange, volumeUsd } }), now)?.calm;
+  assert.deepEqual([day(4, 50_000), day(9, 50_000), day(4, 200_000), day(4, null)], [true, false, false, false], 'calm = small rise and little traded; unknown is not calm');
   const bad: Array<Partial<JupToken>> = [
     { createdMs: now - 6 * 86_400_000 }, { createdMs: null }, { liquidityUsd: 39_000 }, { liquidityUsd: null }, { holderCount: 900 }, { marketCapUsd: 6e6 },
     { top10Pct: 30 }, { top10Pct: null }, { mintAuthorityActive: null }, { freezeAuthorityActive: true }, { suspicious: true },

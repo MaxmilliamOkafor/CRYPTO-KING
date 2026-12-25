@@ -373,6 +373,7 @@ await page.waitForTimeout(3000);
 const idle1 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
 // Panel closed, coin held, price collapses: how long until the alert?
 await sw.evaluate(() => { globalThis.__notes = []; const real = chrome.notifications.create.bind(chrome.notifications); chrome.notifications.create = (id, o, cb) => { globalThis.__notes.push(id); return real(id, o, cb); }; });
+await page.goto('about:blank'); // no panel anywhere: only the worker is left
 const tCrash = Date.now();
 await sw.evaluate(() => { globalThis.__sc.g2 = 500_000; });
 let crash = null;
@@ -394,6 +395,29 @@ const afterSold = (await sw.evaluate(() => globalThis.__hits.filter((h) => h.inc
 console.log('\n=== 💥 CRASH, PANEL CLOSED ===', `alert after ${crashLag}ms: ${crash?.title}`, crashNote, `alarm ${alarmOn} → ${alarmOff}`, `· ${afterSold} checks in 5 s once sold`);
 console.log('\n=== ⚡ LIVE BOARD ===', `price change shown after ${lag}ms · ${dexRate.toFixed(2)} price checks a second · ${idle1 - idle0} while on another tab`);
 console.log('  ' + (live3.match(/Your coins, live[\s\S]{0,900}/) ?? ['(missing)'])[0].replace(/\s*\|\s*/g, ' | '));
+
+// ── 9. Every coin on every tab shows its current price ───────────────────────
+await page.goto('https://gmgn.ai/trend');
+await page.waitForTimeout(3000);
+const priceTags = async () => {
+  const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+  const out = [];
+  const text = (n) => (n.nodeValue ?? '') + (n.children ?? []).map(text).join('');
+  const walk = (n) => { const at = n.attributes ?? []; for (let i = 0; i < at.length; i += 2) if (at[i] === 'data-price' || (at[i] === 'class' && at[i + 1] === 'lv-price')) out.push(text(n)); (n.children ?? []).forEach(walk); (n.shadowRoots ?? []).forEach(walk); };
+  walk(root);
+  return out;
+};
+const priceReport = {};
+for (const t of ['picks', 'live', 'radar', 'holds']) { await clickTab(t); await page.waitForTimeout(2600); priceReport[t] = await priceTags(); }
+await clickTab('picks');
+await sw.evaluate(() => { globalThis.__sc.g2 = 630_000; });
+const tMove = Date.now();
+let moved = false;
+while (!moved && Date.now() - tMove < 8000) { moved = (await priceTags()).includes('$0.0006300'); if (!moved) await page.waitForTimeout(150); }
+const moveLag = Date.now() - tMove;
+const shownPrices = Object.values(priceReport).at(-1);
+console.log('\n=== 💲 PRICES ===', shownPrices.length, 'shown, e.g.', [...new Set(shownPrices)].slice(0, 6), `· a change in Picks shown after ${moveLag}ms`);
+const pricesOk = shownPrices.length > 0 && shownPrices.every((x) => /^\$[\d.()]+$/.test(x));
 
 // Optional screenshots of the real panel: CK_SHOTS=<dir> npm run test:e2e
 if (process.env.CK_SHOTS) {
@@ -490,5 +514,7 @@ check(picks.ok && picks.picks.find((p) => !p.lowCap)?.symbol === 'SURV' && picks
 check(/Max size: \$30/.test(cardTxt), 'risk plan: $1,000 bankroll × 2% × 1.5 (long-hold candidate) = $30 max');
 check(seedRow && seedRow.early && seedRow.early.score > 0 && seedRow.early.verdict !== 'REJECT', 'feed shows a real 🌱 launch score for an unverified launch (not a capped 50%)');
 check(dropped && ['graduated', 'x2', 'x5', 'dropped'].every((k) => dropped.fired.includes(k)) && dropped.events.some((e) => /Spotted at \$45k/.test(e.text)), 'full alert trail: spotted → graduated → 2× → 5× → thesis broken');
+check(moved && moveLag < 5000, `a price change reaches the Picks list within seconds (${moveLag}ms)`);
+check(pricesOk && ['picks', 'live', 'radar', 'holds'].every((t) => priceReport[t].length > 0), `every coin on every tab shows its price (${shownPrices.length} shown)`);
 console.log(fails.length ? `\n✗ E2E FAILED: ${fails.join('; ')}` : '\n✓ E2E passed — every layer ran end to end.');
 process.exit(fails.length ? 1 : 0);

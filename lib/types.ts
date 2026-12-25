@@ -540,10 +540,12 @@ export interface ClosedPosition {
   openedAt: number;
   closedAt: number;
 }
+export type PricesResponse = { ok: true; prices: Record<string, { p: number; at: number }> } | { ok: false; error: string };
 export interface LiveCoin {
   address: string;
   symbol: string | null;
   source: 'held' | 'watch' | 'gem';
+  priceUsd: number | null;
   mcap: number | null;
   /** Price move over the last `overMin` minutes: 10, or less while newly followed. */
   move: number | null;
@@ -632,6 +634,8 @@ export type BgRequest =
   | { type: 'GET_HEALTH' }
   /** 🏆 Top Picks: tracked gems + radar + strong launches, merged and ranked. */
   | { type: 'GET_PICKS' }
+  /** 💲 Current price of the coins on screen. */
+  | { type: 'GET_PRICES'; addresses: string[] }
   | { type: 'GET_GEMS' }
   | { type: 'TRACK_GEM'; address: string }
   | { type: 'UNTRACK_GEM'; address: string }

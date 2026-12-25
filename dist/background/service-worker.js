@@ -595,6 +595,7 @@ var LIVE = {
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
 };
+var PRICES = { everyMs: 2e3, maxCoins: 90, staleMs: 6e4 };
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -1420,10 +1421,11 @@ function createLive(deps) {
       else coins.set(f.address, { ...blank(f), s: fromHistory(await deps.history(f.address), Date.now()) });
     }
   }
-  function mcapOf(c) {
-    if (c.dex && c.jup) return c.dex.at >= c.jup.at ? c.dex.mcap : c.jup.mcap;
-    return c.dex?.mcap ?? c.jup?.mcap ?? null;
+  function freshest(c) {
+    if (c.dex && c.jup) return c.dex.at >= c.jup.at ? c.dex : c.jup;
+    return c.dex ?? c.jup;
   }
+  const mcapOf = (c) => freshest(c)?.mcap ?? null;
   async function pollPrices() {
     if (pricing || coins.size === 0) return;
     pricing = true;
@@ -1433,14 +1435,14 @@ function createLive(deps) {
       if (got) lastPriceOk = now2;
       for (const c of coins.values()) {
         const m = got?.get(c.address);
-        if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, at: now2 };
+        if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, price: m.priceUsd, at: now2 };
         const j = peekJupToken(c.address);
         const fresh = j && j.at > c.detailAt ? j : null;
         if (fresh) {
           c.detailAt = fresh.at;
           c.symbol ??= fresh.symbol;
           if (fresh.marketCapUsd === null) c.jup = null;
-          else if (!c.jup || c.jup.mcap !== fresh.marketCapUsd) c.jup = { mcap: fresh.marketCapUsd, at: fresh.at };
+          else if (!c.jup || c.jup.mcap !== fresh.marketCapUsd) c.jup = { mcap: fresh.marketCapUsd, price: fresh.priceUsd, at: fresh.at };
           if (fresh.marketCapUsd === null && fresh.graduated !== false && (fresh.liquidityUsd ?? 1e9) < 100) c.dex = null;
         }
         const mcap = mcapOf(c);
@@ -1550,6 +1552,7 @@ function createLive(deps) {
         address: c.address,
         symbol: c.symbol,
         source: c.source,
+        priceUsd: mcap === null ? null : freshest(c)?.price ?? null,
         mcap,
         move: mcap !== null && m0 && overMin >= 1 ? (mcap / m0 - 1) * 100 : null,
         overMin,
@@ -3051,6 +3054,10 @@ var OVERNIGHT = {
   maxTop10Pct: 25,
   /** Already falling hard: not a coin to leave alone. */
   maxDrop24hPct: 20,
+  /** Calm: rose no more than this in 24 h… */
+  calmMaxRise24hPct: 7,
+  /** …and traded no more than this share of its market cap. */
+  calmMaxTurnover: 0.1,
   maxRows: 12,
   /** Full background checks per radar sweep, and how long one stays good. */
   checksPerSweep: 3,
@@ -3064,7 +3071,7 @@ function overnightRow(j, now2, t = OVERNIGHT) {
   if (ageDays < t.minAgeDays || pool < t.minPoolUsd || holders < t.minHolders || cap < t.minMcapUsd || cap > t.maxMcapUsd) return null;
   if (top > t.maxTop10Pct || j.suspicious || j.mayhem || j.mintAuthorityActive !== false || j.freezeAuthorityActive !== false) return null;
   if (day === null || day <= -t.maxDrop24hPct || (j.h1.priceChange ?? 0) <= -10) return null;
-  return { address: j.mint, symbol: j.symbol, marketCapUsd: cap, liquidityUsd: pool, holders, ageDays, change24hPct: day };
+  return { address: j.mint, symbol: j.symbol, marketCapUsd: cap, liquidityUsd: pool, holders, ageDays, change24hPct: day, calm: day <= t.calmMaxRise24hPct && j.h24.volumeUsd !== null && j.h24.volumeUsd <= cap * t.calmMaxTurnover };
 }
 
 // lib/kingGrade.ts
@@ -4440,6 +4447,8 @@ async function handle(msg) {
     }
     case "GET_ACCURACY":
       return { ok: true, accuracy: computeAccuracy(await loadLedger()) };
+    case "GET_PRICES":
+      return getPrices(msg.addresses);
     case "GET_RADAR":
       return getRadar(false);
     case "RUN_RADAR":
@@ -5075,6 +5084,41 @@ async function lookUpNamesakes(symbols) {
     namesakesBusy = false;
   }
 }
+var priceCache = /* @__PURE__ */ new Map();
+var priceAsk = null;
+async function getPrices(addresses) {
+  const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a) => typeof a === "string" && BASE58_RE4.test(a)) : [])].slice(0, PRICES.maxCoins);
+  await priceAsk;
+  const due2 = want.filter((a) => Date.now() - (priceCache.get(a)?.asked ?? 0) >= PRICES.everyMs * 0.75);
+  if (due2.length) {
+    priceAsk = (async () => {
+      for (let i = 0; i < due2.length; i += 30) {
+        const part = due2.slice(i, i + 30);
+        const got = await fetchLivePrices(part);
+        const now2 = Date.now();
+        for (const a of part) {
+          const old = priceCache.get(a);
+          const p = got?.get(a)?.priceUsd ?? null;
+          priceCache.set(a, p !== null ? { p, at: now2, asked: now2 } : { p: old?.p ?? null, at: old?.at ?? 0, asked: now2 });
+        }
+      }
+    })().finally(() => priceAsk = null);
+    await priceAsk;
+  }
+  const prices = {};
+  for (const a of want) {
+    const d = priceCache.get(a);
+    const j = peekJupToken(a);
+    const jup = j?.priceUsd ? { p: j.priceUsd, at: j.at } : null;
+    const dex = d?.p ? { p: d.p, at: d.at } : null;
+    const best = dex && jup ? dex.at >= jup.at ? dex : jup : dex ?? jup;
+    if (best) prices[a] = best;
+  }
+  if (priceCache.size > 2e3) {
+    for (const [a, v] of priceCache) if (Date.now() - v.asked > 6e4) priceCache.delete(a);
+  }
+  return { ok: true, prices };
+}
 async function knownNames() {
   return nameIndex([
     ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
@@ -5084,7 +5128,7 @@ async function knownNames() {
 }
 async function shownOvernight(names) {
   const ix = names ?? await knownNames();
-  return (await loadOvernight()).rows.filter((r) => othersNamed(ix, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows);
+  return (await loadOvernight()).rows.filter((r) => othersNamed(ix, r.address, r.symbol) === 0).sort((a, b) => Number(b.calm) - Number(a.calm)).slice(0, OVERNIGHT.maxRows);
 }
 var OVERNIGHT_KEY = "ck:overnight";
 async function loadOvernight() {

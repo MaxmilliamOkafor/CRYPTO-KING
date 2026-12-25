@@ -244,19 +244,33 @@ export async function lookupDexscreenerToken(
   return { status: 'ok', market };
 }
 
+export interface LivePrice {
+  mcap: number | null;
+  priceUsd: number | null;
+  /** Read from the bonding curve: worthless once the coin has graduated. */
+  launchPool: boolean;
+}
+
 /**
  * Current market cap of up to 30 coins in one request, for the live view.
  * null = the request failed; a coin missing from the map isn't listed.
  */
-export async function fetchLivePrices(mints: string[]): Promise<Map<string, { mcap: number | null; priceUsd: number | null }> | null> {
+export async function fetchLivePrices(mints: string[]): Promise<Map<string, LivePrice> | null> {
   const ask = mints.filter((m) => BASE58_RE.test(m)).slice(0, 30);
   if (MOCK_MODE || !DEXSCREENER.enabled || ask.length === 0) return null;
   const json = await fetchJson(`https://api.dexscreener.com/tokens/v1/solana/${ask.join(',')}`, undefined, { lane: 'live' });
-  if (!Array.isArray(json)) return null;
-  const out = new Map<string, { mcap: number | null; priceUsd: number | null }>();
+  return Array.isArray(json) ? parseLivePrices(json) : null;
+}
+
+export function parseLivePrices(json: unknown[]): Map<string, LivePrice> {
+  const out = new Map<string, LivePrice>();
   for (const [mint, p] of deepestByMint(json)) {
     const m = toMarket(p);
-    out.set(mint, { mcap: m.marketCapUsd, priceUsd: m.priceUsd });
+    // A coin that left its launch pool can stay listed there at its last price
+    // for ever (CTRL, 25 December 2026: 18% too low). No money shown and no
+    // trade in an hour is not a price.
+    if (m.liquidityUsd === null && (m.buys1h ?? 0) + (m.sells1h ?? 0) === 0) continue;
+    out.set(mint, { mcap: m.marketCapUsd, priceUsd: m.priceUsd, launchPool: m.dexId !== null && (CURVE_DEXES.has(m.dexId) || m.dexId === 'meteoradbc') });
   }
   return out;
 }

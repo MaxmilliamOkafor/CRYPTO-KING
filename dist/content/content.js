@@ -315,7 +315,7 @@ var LIVE = {
   checkAfterMinutes: [15, 60, 360, 1440]
 };
 var PRICES = { everyMs: 2e3, droppedEveryMs: 1e4, maxCoins: 90, staleMs: 6e4 };
-var LOCK_RETRY_MS = 10 * 6e4;
+var LOCK_RETRY_MS = 3 * 6e4;
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -699,11 +699,12 @@ function checkLocks(a, t = LOCK_LIMITS) {
   const onCurve = a.launch?.bondingCurveComplete === false;
   const age = a.identity.ageMinutes;
   return [
-    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up." },
-    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up." },
+    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up.", bad: "more coins can be made" },
+    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up.", bad: "your wallet can be frozen" },
     {
       label: "The pool\u2019s money is locked",
       shut: onCurve ? null : lp === "burned" || lp === "locked" ? true : lp === "unknown" ? null : false,
+      bad: "the pool can be emptied",
       note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : lp === "burned" ? "Burned: gone for good." : lp === "locked" ? "Held by a locker. Some locks run out." : lp === "unknown" ? "Could not be checked." : "The pool can be emptied."
     },
     {
@@ -715,21 +716,24 @@ function checkLocks(a, t = LOCK_LIMITS) {
         not(m?.nonTransferable),
         m == null || m.permanentDelegateActive == null ? null : (m.transferFeeBps ?? 0) <= t.taxBps
       ),
-      note: "Nothing in the token can seize, block or tax your coins."
+      note: "Nothing in the token can seize, block or tax your coins.",
+      bad: "trap code or a sales tax"
     },
-    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found." },
-    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct(h?.devHoldsPct)} (limit ${t.devPct}%).` },
-    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).` },
-    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct(h?.top10Pct)} (limit ${t.top10Pct}%).` },
-    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).` },
-    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age === null ? null : settled(age / 60), note: "Nearly all coins younger than this die." }
+    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found.", bad: "a test sale failed" },
+    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct(h?.devHoldsPct)} (limit ${t.devPct}%).`, bad: `dev holds ${pct(h?.devHoldsPct)} (limit ${t.devPct}%)` },
+    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).`, bad: `one wallet holds ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%)` },
+    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct(h?.top10Pct)} (limit ${t.top10Pct}%).`, bad: `top 10 wallets hold ${pct(h?.top10Pct)} (limit ${t.top10Pct}%)` },
+    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).`, bad: `linked wallets hold ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%)` },
+    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age === null ? null : settled(age / 60), note: "Nearly all coins younger than this die.", bad: `under ${SETTLE_HOURS} hours old` }
   ];
 }
 function summarizeLocks(locks) {
+  const first = locks.find((l) => l.shut === false) ?? locks.find((l) => l.shut === null) ?? null;
   return {
     shut: locks.filter((l) => l.shut === true).length,
     total: locks.length,
-    open: (locks.find((l) => l.shut === false) ?? locks.find((l) => l.shut === null))?.label ?? null,
+    open: first?.label ?? null,
+    why: first === null ? null : first.shut === false ? first.bad : `not checked yet: ${first.label.charAt(0).toLowerCase()}${first.label.slice(1)}`,
     unsure: locks.some((l) => l.shut === null)
   };
 }
@@ -827,7 +831,9 @@ function gemBackgroundCheck(a, risk, quality) {
 
 // lib/picks.ts
 var fullyLocked = (p) => p.locks !== null && p.locks.open === null;
+var EARLY_MAX_HOURS = 72;
 var LOW_CAP = { maxMcapUsd: 1e5, maxAgeHours: 7 * 24 };
+var timesTo = (capUsd, targetUsd = 1e6) => capUsd !== null && capUsd > 0 && capUsd < targetUsd / 1.5 ? targetUsd / capUsd : null;
 
 // lib/price.ts
 function fmtPrice(v) {
@@ -1970,6 +1976,8 @@ var STYLES = `
   .age { color: #6b7280; font-size: 10px; font-weight: 500; }
   .live-controls { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; flex-wrap: wrap; }
   .night-rec { font-size: 11px; line-height: 1.5; color: #b9c4e6; background: #171d2e; border: 1px solid #26345a; border-radius: 7px; padding: 5px 8px; margin: 4px 0; }
+  .lh-long { white-space: normal; }
+  .fold { margin-top: 10px; border: 1px solid #262b36; border-radius: 8px; padding: 6px 8px; } .fold > summary { cursor: pointer; font-size: 11.5px; color: #aeb6c6; }
   .sort-toggle { color: #7aa2ff; font-size: 10.5px; padding: 1px 6px; border: 1px solid #2c303a; border-radius: 6px; }
   .sort-toggle:hover { border-color: #7aa2ff; }
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
@@ -2060,8 +2068,8 @@ function renderHome() {
     </div>
 
     <div class="pane" data-pane="picks">
-      <div class="scan-head"><span class="live-dot"></span><span class="t">Top picks right now \u2014 fully locked coins first</span></div>
-      <div class="grade-legend">The short list: coins from <b>12 hours to 21 days old</b>, plus coins you're tracking, merged and ranked. Only coins that <b>pass their checks</b> appear. Younger ones are followed under \u{1F4E1} Launches and move here if they survive. \u2713 = full background check done \xB7 \u{1F331} = launch score only (click to run the full check). Worth researching \u2014 never a buy signal.</div>
+      <div class="scan-head"><span class="live-dot"></span><span class="t">Early picks right now</span></div>
+      <div class="grade-legend">Coins that <b>lived through their first 12 hours</b>, passed the background check and are <b>under 3 days old</b>. Younger ones wait under \u201Cnext in line\u201D and move up if they survive. Higher % = better. Worth researching, never a buy signal.</div>
       <div class="picks-status">Scanning\u2026</div>
       <div class="picks-box"></div>
     </div>
@@ -2100,7 +2108,7 @@ function renderHome() {
     <div class="pane" data-pane="radar">
     <div class="scan-section radar-section">
       <div class="scan-head">
-        <span class="t">\u{1F3D4} Young-gem radar \u2014 12 hours \u2013 21 days old, under $5M, best first</span>
+        <span class="t">\u{1F3D4} Young-gem radar \u2014 early coins first, under $5M</span>
         <button class="rescan radar-run" title="Run a scan tick now">\u21BB Scan now</button>
       </div>
       <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): coins gaining real traction, plus every launch that survives its first hours, are screened and the best get the full check. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) \u2014 higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
@@ -2567,6 +2575,9 @@ function priceTag(address, known2 = null) {
   const v = priceNow.get(address);
   return `<span class="price" data-price="${esc2(address)}"${v ? ` title="${esc2(priceTitle(v.p))}"` : ""}>${v ? esc2(fmtPrice(v.p)) : "$\u2026"}</span>`;
 }
+function takeKnown(got) {
+  for (const [a, v] of Object.entries(got)) if (v.at > (priceNow.get(a)?.at ?? -1)) priceNow.set(a, v);
+}
 function takePrices(got, asked) {
   const was = new Map(asked.map((a) => [a, priceNow.get(a)?.p]));
   for (const [a, v] of Object.entries(got)) priceNow.set(a, v);
@@ -2626,6 +2637,32 @@ function overnightHtml(rows, scores) {
       </div>`;
   }).join("");
 }
+var openFolds = /* @__PURE__ */ new Set();
+function fold(id, title, inside, show) {
+  return show ? `<details class="fold" data-fold="${id}"${openFolds.has(id) ? " open" : ""}><summary>${title}</summary>${inside}</details>` : "";
+}
+function wireFolds(box) {
+  box.querySelectorAll(".fold").forEach(
+    (d) => d.addEventListener("toggle", () => {
+      if (d.open) openFolds.add(d.dataset.fold);
+      else openFolds.delete(d.dataset.fold);
+      refreshPrices();
+    })
+  );
+}
+function nextHtml(rows) {
+  if (rows.length === 0) return "";
+  return `<div class="divider">\u23F3 <b>Next in line: 3 to 12 hours old</b> (${rows.length}). They pass everything except age. Watch, don't rush: of the 7 we followed this young, 4 had lost half or more a day later.</div>` + rows.map((r) => {
+    const left = Math.max(1, Math.ceil(SETTLE_HOURS - r.ageHours));
+    return `<div class="scan-item" data-addr="${esc2(r.address)}">
+          <span class="mini-badge" style="background:#2c3340;color:#cfd6e4" title="Can become a pick in about ${left} hours">\u23F3 ${r.ageHours.toFixed(0)}h</span>
+          <span class="si-main"><span class="si-sym">${esc2(r.symbol ?? short(r.address))} ${priceTag(r.address)}${r.sameName > 0 ? ' <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0">\u{1F465} recycled name</span>' : ""}</span>
+            <span class="si-reason">${esc2([r.marketCapUsd !== null ? `${eurShort(r.marketCapUsd)} cap` : null, r.holders !== null ? `${r.holders.toLocaleString("en-US")} holders` : null, `can become a pick in about ${left}h`].filter(Boolean).join(" \xB7 "))}</span></span>
+          <button class="copy follow" data-follow="${esc2(r.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>
+          <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
+        </div>`;
+  }).join("");
+}
 function refreshPicksBox() {
   const box = shadow?.querySelector(".picks-box");
   const status = shadow?.querySelector(".picks-status");
@@ -2636,42 +2673,40 @@ function refreshPicksBox() {
       status.textContent = res && !res.ok ? res.error : "Top Picks unavailable.";
       return;
     }
-    setTabCount("picks", res.picks.length);
-    const deep = res.picks.filter((p) => p.deepChecked).length;
-    status.textContent = `\u{1F440} ${res.watching.toLocaleString("en-US")} young coins + ${res.scannedLaunches} launches watched \xB7 \u{1F3C6} ${res.picks.length} pass right now (${deep} fully checked)`;
-    const night = overnightHtml(res.overnight, res.nightScores);
-    if (res.picks.length === 0) {
-      box.innerHTML = night + `<div class="scan-empty">Nothing passes right now. That's normal \u2014 about 95% of coins don't. Scanning continues every minute, even with this panel closed; picks appear here (and as desktop alerts) the moment one passes.</div>`;
-      wireRowHandlers(box);
-      return;
-    }
-    const safe = res.picks.filter(fullyLocked).length;
-    const section = (i) => i === 0 && safe > 0 ? `<div class="divider">\u{1F512} Every lock confirmed (${safe}). Our checks found no way to block your sale, print coins or empty the pool. The price can still fall to nothing.</div>` : i === safe ? `<div class="divider">${safe > 0 ? "" : "No pick has every lock confirmed right now. "}\u{1F513} Passing, but not every lock is confirmed</div>` : "";
-    box.innerHTML = night + res.picks.map((p, i) => {
+    takeKnown(res.prices);
+    const early = res.picks.filter((p) => p.early);
+    const older = res.picks.filter((p) => !p.early);
+    setTabCount("picks", early.length);
+    status.textContent = `\u{1F440} ${res.watching.toLocaleString("en-US")} young coins + ${res.scannedLaunches} launches watched \xB7 \u{1F331} ${early.length} early pick${early.length === 1 ? "" : "s"} right now`;
+    const pickHtml = (p) => {
       const gc = gradeColors(p.score);
       const v = p.verdict;
       const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v] : EARLY_VERDICT_META[v];
-      const sm = GEM_STAGE_META[p.stage];
       const age = p.ageHours === null ? null : p.ageHours < 1 ? `${Math.max(1, Math.round(p.ageHours * 60))}m old` : p.ageHours < 48 ? `${Math.round(p.ageHours)}h old` : `${Math.floor(p.ageHours / 24)}d old`;
       const meta = [
         p.marketCapUsd !== null ? eurShort(p.marketCapUsd) : null,
         age,
-        p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}\xD7 since spotted` : null
+        p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}\xD7 since spotted` : null,
+        p.early && timesTo(p.marketCapUsd) !== null ? `$1M would be ${Math.round(timesTo(p.marketCapUsd))}\xD7` : null
       ].filter(Boolean).join(" \xB7 ");
-      return section(i) + `
+      return `
           <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc2(p.address)}">
             <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? "\u2014" : `${p.score}%`}</span>
             <span class="si-main">
               <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc2(p.symbol ?? short(p.address))} ${priceTag(p.address)}
-                <span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span>
-                ${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
-                <span class="lh-tier" style="background:#232833;color:${p.deepChecked ? "#8fe0a6" : "#c9b56a"}" title="${p.deepChecked ? "Full background check done" : "Launch score only \u2014 click to run the full check"}">${p.deepChecked ? "\u2713 checked" : "\u{1F331} launch score"}</span>${p.locks ? ` <span class="lh-tier" style="background:#232833;color:${p.locks.open ? "#c9b56a" : "#8fe0a6"}" title="${esc2(p.locks.open ? `Not confirmed: ${p.locks.open}` : "Every rug route checked is shut")}">${p.locks.open ? "\u{1F513}" : "\u{1F512}"} ${p.locks.shut}/${p.locks.total}${p.locks.open ? ` \xB7 not confirmed: ${esc2(p.locks.open.charAt(0).toLowerCase() + p.locks.open.slice(1))}` : ""}</span>` : ""}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">\u{1F465} name used by ${p.sameName} other${p.sameName === 1 ? "" : "s"}</span>` : ""}</span>
+${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
+                ${p.deepChecked ? "" : '<span class="lh-tier" style="background:#232833;color:#c9b56a" title="Launch score only: click to run the full check">\u{1F331} not fully checked</span>'}${p.locks ? ` <span class="lh-tier lh-long" style="background:#232833;color:${p.locks.open ? "#c9b56a" : "#8fe0a6"}" title="${esc2(p.locks.open ? `Not confirmed: ${p.locks.open}` : "Every rug route checked is shut")}">${p.locks.open ? "\u{1F513}" : "\u{1F512}"} ${p.locks.shut}/${p.locks.total}${p.locks.open ? ` \xB7 ${esc2(p.locks.why ?? `not confirmed: ${p.locks.open.charAt(0).toLowerCase()}${p.locks.open.slice(1)}`)}` : ""}</span>` : ""}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">\u{1F465} name used by ${p.sameName} other${p.sameName === 1 ? "" : "s"}</span>` : ""}</span>
               <span class="si-reason">${esc2(meta)}${meta && p.headline ? " \xB7 " : ""}${esc2(p.headline ?? "")}</span>
             </span>
             ${p.source === "tracked" ? "" : `<button class="copy follow" data-follow="${esc2(p.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>`}
             <button class="copy" data-copy="${esc2(p.address)}" title="Copy token address">\u29C9</button>
           </div>`;
-    }).join("");
+    };
+    const locked = early.filter(fullyLocked);
+    const open = early.filter((p) => !fullyLocked(p));
+    box.innerHTML = `<div class="divider">\u{1F331} <b>Early: 12 hours to 3 days old</b> (${early.length}). Of all 39 coins this age we saw one day, 14 were higher a day later, 1 had doubled and 7 had halved. Most won't make it, so keep each one small.</div>` + (early.length === 0 ? '<div class="scan-empty">None passes right now. Scanning goes on every minute, even with this closed, and you get a pop-up when a strong one passes.</div>' : "") + (locked.length ? `<div class="divider">\u{1F512} Every lock confirmed (${locked.length}): no way found to block your sale, print coins or empty the pool. The price can still fall to nothing.</div>${locked.map(pickHtml).join("")}` : "") + (open.length ? `<div class="divider">\u{1F513} Passing, but one or more locks are open or not checked yet</div>${open.map(pickHtml).join("")}` : "") + nextHtml(res.next) + fold("older", `\u{1F570} Older than 3 days (${older.length}): more likely past their best`, `<div class="divider">Of 90 coins still alive after 4+ days, 50% had already seen their highest price by day 3, and 62% by day 5.</div>${older.map(pickHtml).join("")}`, older.length > 0) + fold("night", `\u{1F319} Steadiest overnight (${res.overnight.length}): old coins, for not losing rather than growing`, overnightHtml(res.overnight, res.nightScores), true);
+    wireFolds(box);
+    refreshPrices();
     wireRowHandlers(box);
     box.querySelectorAll(".follow").forEach(
       (btn) => btn.addEventListener("click", () => {
@@ -2710,6 +2745,7 @@ function refreshRadarBox(force) {
       status.textContent = res && !res.ok ? res.error : "Radar unavailable.";
       return;
     }
+    takeKnown(res.prices);
     const best = res.rows.filter((r) => r.kind === "deep" && r.passed && (r.verdict === "CANDIDATE" || r.verdict === "STRONG")).length;
     const deepPassed = res.rows.filter((r) => r.kind === "deep" && r.passed).length;
     const rejected = res.rows.filter((r) => r.kind === "deep" && !r.passed);
@@ -2720,7 +2756,9 @@ function refreshRadarBox(force) {
     if (shown.length === 0) {
       box.innerHTML = `<div class="scan-empty">${res.rows.length === 0 ? "First scan in progress \u2014 young coins (12 hours \u2013 21 days, under $5M) appear here within a few minutes and keep updating every minute." : "Nothing passes right now \u2014 most young coins don\u2019t. Scanning continues every minute."}</div>${toggle}`;
     } else {
-      box.innerHTML = shown.map((r) => {
+      const young = shown.filter((r) => r.ageDays !== null && r.ageDays <= EARLY_MAX_HOURS / 24);
+      const rest = shown.filter((r) => !young.includes(r));
+      const rowsHtml = (list) => list.map((r) => {
         const meta = [r.ageDays !== null ? r.ageDays < 2 ? `${Math.round(r.ageDays * 24)}h old` : `${Math.floor(r.ageDays)}d old` : null, r.marketCapUsd !== null ? eurShort(r.marketCapUsd) : null].filter(Boolean).join(" \xB7 ");
         let badge;
         let tag;
@@ -2744,7 +2782,9 @@ function refreshRadarBox(force) {
             </span>
             <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
           </div>`;
-      }).join("") + toggle;
+      }).join("");
+      box.innerHTML = `<div class="divider">\u{1F331} Early: 12 hours to 3 days old (${young.length})</div>${young.length ? rowsHtml(young) : '<div class="scan-empty">None right now.</div>'}` + fold("radar-older", `\u{1F570} Older than 3 days (${rest.length})`, rowsHtml(rest), rest.length > 0) + toggle;
+      wireFolds(box);
     }
     wireRowHandlers(box);
     box.querySelector(".radar-rej")?.addEventListener("click", () => {
@@ -2763,6 +2803,7 @@ function refreshGemsBox() {
       box.innerHTML = `<div class="scan-empty">${esc2(res && !res.ok ? res.error : "Gem tracker unavailable.")}</div>`;
       return;
     }
+    takeKnown(res.prices);
     const rows = res.portfolio.filter((p) => p.measured > 0);
     pf.innerHTML = rows.length ? `<div class="pf-line">If you'd put the same amount into <b>every</b> pick at first sight: ${rows.map((p) => {
       const m = p.portfolioMultiple ?? 0;

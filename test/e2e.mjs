@@ -513,7 +513,7 @@ check(seedScan.analysis.market.lpStatus === 'unknown', "on-curve coin isn't bran
 check(grown && grown.fired.includes('graduated') && grown.fired.includes('x5'), 'graduation + 5× milestones fire');
 check(dropped && dropped.status === 'DROPPED' && /Dev holds/.test(dropped.dropReason ?? ''), 'dev bag → thesis broken → dropped');
 check(/Gem tracker/.test(homeTxt), 'panel shows the gem tracker');
-check(/Top picks right now/.test(homeTxt) && /Picks/.test(homeTxt) && /Launches/.test(homeTxt), 'panel has the tabbed layout with Top Picks');
+check(/Early picks right now/.test(homeTxt) && /Picks/.test(homeTxt) && /Launches/.test(homeTxt), 'panel has the tabbed layout with Top Picks');
 check(/Data/.test(homeTxt) && /Holders/.test(homeTxt), 'panel shows the data-health strip');
 for (const [x, how] of [[viaRpc, 'with a Helius key'], [viaBackup, 'when Helius refuses holder lookups'], [viaOtherJup, 'when the main Jupiter host is down']]) {
   check(Math.abs((x.analysis.holders?.largestNonLpWalletPct ?? 0) - 1.8) < 0.01 && x.analysis.holders?.holderCount === 18200, `same holder facts ${how} (pool excluded, current holders)`);
@@ -530,7 +530,7 @@ check(young?.early?.verdict === 'TOO_NEW' && young.early.score <= 35 && young.ea
 check(!(picks.picks ?? []).some((p) => (p.ageHours ?? 0) < 12), 'nothing under 12 hours old is ever a pick');
 check((picks.picks ?? [])[0]?.locks?.open === null && picks.picks[0].locks.shut === 10, 'a coin with every lock confirmed leads the picks');
 check(picks.ok && picks.picks[0]?.symbol === 'LOWCAP' && picks.picks[0].lowCap, 'the fully locked early low cap leads Top Picks');
-check(picks.ok && picks.picks.find((p) => !p.lowCap)?.symbol === 'SURV' && picks.picks.some((p) => p.symbol === 'GEM2') && !picks.picks.some((p) => ['STONK', 'WASH', 'SEED'].includes(p.symbol)), 'Top Picks: best first, passing coins only (dropped seed excluded)');
+check(picks.ok && picks.picks.find((p) => !p.early)?.symbol === 'SURV' && picks.picks.findIndex((p) => p.symbol === 'GEM2') < picks.picks.findIndex((p) => p.symbol === 'SURV') && picks.picks.some((p) => p.symbol === 'GEM2') && !picks.picks.some((p) => ['STONK', 'WASH', 'SEED'].includes(p.symbol)), 'Top Picks: best first, passing coins only (dropped seed excluded)');
 check(/Max size: \$30/.test(cardTxt), 'risk plan: $1,000 bankroll × 2% × 1.5 (long-hold candidate) = $30 max');
 check(seedRow && seedRow.early && seedRow.early.score > 0 && seedRow.early.verdict !== 'REJECT', 'feed shows a real 🌱 launch score for an unverified launch (not a capped 50%)');
 check(dropped && ['graduated', 'x2', 'x5', 'dropped'].every((k) => dropped.fired.includes(k)) && dropped.events.some((e) => /Spotted at \$45k/.test(e.text)), 'full alert trail: spotted → graduated → 2× → 5× → thesis broken');

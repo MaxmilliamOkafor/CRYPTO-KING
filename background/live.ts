@@ -137,7 +137,9 @@ export function createLive(deps: LiveDeps) {
       if (got) lastPriceOk = now;
       for (const c of coins.values()) {
         const m = got?.get(c.address);
-        if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, price: m.priceUsd, at: now };
+        const left = m?.launchPool === true && peekJupToken(c.address)?.graduated === true;
+        if (left) c.dex = null;
+        else if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, price: m.priceUsd, at: now };
         const j = peekJupToken(c.address);
         const fresh = j && j.at > c.detailAt ? j : null;
         if (fresh) {

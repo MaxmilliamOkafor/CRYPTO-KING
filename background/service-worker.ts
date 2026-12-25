@@ -36,7 +36,7 @@ import { classifyOutcome, computeAccuracy, computeLongHoldAccuracy, type LedgerE
 import { fetchDailyCandles, type Candle } from '../lib/geckoClient.ts';
 import { assessEarlyGem, computeGemPortfolio, stageForAge } from '../lib/earlyGem.ts';
 import { summarizeHealth } from '../lib/health.ts';
-import { buildPicks } from '../lib/picks.ts';
+import { buildPicks, isEarly, nextInLine } from '../lib/picks.ts';
 import { getSourceHealth } from '../lib/http.ts';
 import { priceMove } from '../lib/activity.ts';
 import { quickScreen } from '../lib/radarScreen.ts';
@@ -62,7 +62,7 @@ import { fetchSellQuote } from '../lib/jupiterClient.ts';
 import { isNamesake, nameIndex, nameKey, othersNamed, type Named } from '../lib/names.ts';
 import { nightDue, nightScore, noteListed, type NightEntry } from '../lib/nightLog.ts';
 import { OVERNIGHT, overnightRow, type OvernightRow } from '../lib/overnight.ts';
-import { checkLocks, summarizeLocks } from '../lib/locks.ts';
+import { checkLocks, isUnsure, summarizeLocks } from '../lib/locks.ts';
 import { settled, SETTLE_HOURS } from '../lib/youth.ts';
 import { computeKingGrade, gradeLabel } from '../lib/kingGrade.ts';
 import { assessLiveState } from '../lib/liveState.ts';
@@ -264,10 +264,14 @@ async function handle(
       const night = (await loadOvernight()).rows;
       const log = await loadNightLog();
       void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
+      const overnight = await shownOvernight(names);
+      const next = nextInLine(feedRows, names);
       return {
         ok: true,
         picks,
-        overnight: await shownOvernight(names),
+        next,
+        prices: knownPrices([...picks, ...next, ...overnight].map((p) => p.address)),
+        overnight,
         nightScores: [8, 24].map((h) => nightScore(log, 'overnight', h)).filter((x) => x !== null),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
@@ -988,7 +992,7 @@ async function getRadar(force: boolean): Promise<RadarResponse> {
   const stale = !store.sweptAt || Date.now() - store.sweptAt > LONG_HOLD.radarEveryMinutes * 90_000;
   if ((force || stale) && !radarSweep) void runRadarSweep(); // never block the UI on a sweep
   const seen = await loadSeen();
-  return { ok: true, rows: store.rows, sweptAt: store.sweptAt, sweeping: radarSweep !== null, watching: seen.size, checked: store.checked };
+  return { ok: true, rows: store.rows, prices: knownPrices(store.rows.map((r) => r.address)), sweptAt: store.sweptAt, sweeping: radarSweep !== null, watching: seen.size, checked: store.checked };
 }
 
 function runRadarSweep(): Promise<void> {
@@ -1098,26 +1102,10 @@ async function lookUpNamesakes(symbols: Array<string | null>): Promise<void> {
 /* 💲 Current prices for whatever is on screen. Shared by every open tab. */
 const priceCache = new Map<string, { p: number | null; at: number; asked: number }>();
 let priceAsk: Promise<void> | null = null;
+let lastJupPrices = 0;
 
-async function getPrices(addresses: unknown): Promise<PricesResponse> {
-  const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === 'string' && BASE58_RE.test(a)) : [])].slice(0, PRICES.maxCoins);
-  await priceAsk; // another tab may be asking for the same coins right now
-  const due = want.filter((a) => Date.now() - (priceCache.get(a)?.asked ?? 0) >= PRICES.everyMs * 0.75);
-  if (due.length) {
-    priceAsk = (async () => {
-      for (let i = 0; i < due.length; i += 30) {
-        const part = due.slice(i, i + 30);
-        const got = await fetchLivePrices(part);
-        const now = Date.now();
-        for (const a of part) {
-          const old = priceCache.get(a);
-          const p = got?.get(a)?.priceUsd ?? null;
-          priceCache.set(a, p !== null ? { p, at: now, asked: now } : { p: old?.p ?? null, at: old?.at ?? 0, asked: now });
-        }
-      }
-    })().finally(() => (priceAsk = null));
-    await priceAsk;
-  }
+/** The newest price already in memory: sent along with every list, so none opens blank. */
+function knownPrices(want: string[]): Record<string, { p: number; at: number }> {
   const prices: Record<string, { p: number; at: number }> = {};
   for (const a of want) {
     const d = priceCache.get(a);
@@ -1128,6 +1116,37 @@ async function getPrices(addresses: unknown): Promise<PricesResponse> {
     const best = dex && jup ? (dex.at >= jup.at ? dex : jup) : (dex ?? jup);
     if (best) prices[a] = best;
   }
+  return prices;
+}
+
+async function getPrices(addresses: unknown): Promise<PricesResponse> {
+  const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === 'string' && BASE58_RE.test(a)) : [])].slice(0, PRICES.maxCoins);
+  await priceAsk; // another tab may be asking for the same coins right now
+  const due = want.filter((a) => Date.now() - (priceCache.get(a)?.asked ?? 0) >= PRICES.everyMs * 0.75);
+  if (due.length) {
+    const now0 = Date.now();
+    priceAsk = (async () => {
+      for (let i = 0; i < due.length; i += 30) {
+        const part = due.slice(i, i + 30);
+        const got = await fetchLivePrices(part);
+        const now = Date.now();
+        for (const a of part) {
+          const old = priceCache.get(a);
+          const g = got?.get(a);
+          const p = g && !(g.launchPool && peekJupToken(a)?.graduated) ? g.priceUsd : null;
+          priceCache.set(a, p !== null ? { p, at: now, asked: now } : { p: old?.p ?? null, at: old?.at ?? 0, asked: now });
+        }
+      }
+      // Not on DexScreener (yet, or any more): ask Jupiter, but not every 2 seconds.
+      const missing = due.filter((a) => now0 - (priceCache.get(a)?.at ?? 0) > 10_000 && now0 - (peekJupToken(a)?.at ?? 0) > 10_000);
+      if (missing.length && now0 - lastJupPrices > 10_000) {
+        lastJupPrices = now0;
+        await primeJupTokens(missing, true);
+      }
+    })().finally(() => (priceAsk = null));
+    await priceAsk;
+  }
+  const prices = knownPrices(want);
   if (priceCache.size > 2_000) for (const [a, v] of priceCache) if (Date.now() - v.asked > 60_000) priceCache.delete(a);
   return { ok: true, prices };
 }
@@ -1270,9 +1289,10 @@ async function doRadarSweep(): Promise<void> {
   const deepDue = [...quick.entries()]
     .filter(([mint]) => {
       const prev = prevRows.get(mint);
-      return !prev?.deepAt || now - prev.deepAt > (prev.passed && prev.locks?.unsure ? LOCK_RETRY_MS : LONG_HOLD.reassessHours * 3_600_000);
+      return !prev?.deepAt || now - prev.deepAt > (prev.passed && isUnsure(prev.locks) ? LOCK_RETRY_MS : LONG_HOLD.reassessHours * 3_600_000);
     })
-    .sort((a, b) => b[1].rank - a[1].rank)
+    // New finds before repeats, early coins before older ones, then best first.
+    .sort((a, b) => Number(prevRows.get(a[0])?.deepAt != null) - Number(prevRows.get(b[0])?.deepAt != null) || Number(isEarly(b[1].ageDays * 24)) - Number(isEarly(a[1].ageDays * 24)) || b[1].rank - a[1].rank)
     .slice(0, LONG_HOLD.radarDeepChecksPerSweep);
 
   const deep = new Map<string, RadarRow>();
@@ -1579,7 +1599,7 @@ async function getGems(): Promise<GemsResponse> {
       Number(a.status === 'DROPPED') - Number(b.status === 'DROPPED') ||
       (b.lastMcap ?? 0) / b.spottedMcap - (a.lastMcap ?? 0) / a.spottedMcap,
   );
-  return { ok: true, gems: sorted, portfolio: computeGemPortfolio(gems, EARLY_GEM.reportHorizonsDays) };
+  return { ok: true, gems: sorted, prices: knownPrices(sorted.map((g) => g.address)), portfolio: computeGemPortfolio(gems, EARLY_GEM.reportHorizonsDays) };
 }
 
 /** Launch score from whatever the scan has (lite or full). Unknowns score 0. */
@@ -1837,7 +1857,7 @@ function applyCheck(g: TrackedGem, out: NonNullable<LhOut>, notes: Array<{ id: s
     fire('drawdown60', 'bad', `Down ${Math.round((1 - out.mcap / g.peakMcap) * 100)}% from its peak since you spotted it.`, `⚠ ${sym} is down 60%+ from its peak`);
   }
 
-  g.nextCheckAt = now + Math.min(EARLY_GEM.recheckMinutes[e.stage] * 60_000, g.locks.unsure ? LOCK_RETRY_MS : Infinity);
+  g.nextCheckAt = now + Math.min(EARLY_GEM.recheckMinutes[e.stage] * 60_000, isUnsure(g.locks) ? LOCK_RETRY_MS : Infinity);
   trimGem(g);
 }
 

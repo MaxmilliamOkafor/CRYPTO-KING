@@ -15,7 +15,7 @@ import { isNamesake, nameIndex, othersNamed } from '../lib/names.ts';
 import { fmtPrice, priceTitle } from '../lib/price.ts';
 import { nightDue, nightScore, noteListed } from '../lib/nightLog.ts';
 import { overnightRow } from '../lib/overnight.ts';
-import { checkLocks, summarizeLocks } from '../lib/locks.ts';
+import { checkLocks, isUnsure, summarizeLocks } from '../lib/locks.ts';
 import { computeKingGrade, gradeBlurb, gradeLabel } from '../lib/kingGrade.ts';
 import { matchFirst, MINT_HREF_RES, PAIR_HREF_RES, pairLinksAreSolana } from '../lib/linkTargets.ts';
 import { computeConcentration, effectiveTransferFeeBps, SYSTEM_PROGRAM, uiAmountOf } from '../lib/holderMath.ts';
@@ -31,7 +31,7 @@ import { judge, popsUp, type LiveTick, type SignalContext } from '../lib/signals
 import { addTick, emptySeries, sparkline } from '../lib/liveSeries.ts';
 import { dueCheck, scoreAlerts, upgradeLog, type AlertEntry } from '../lib/alertLog.ts';
 import { parseMoney } from '../content/liveView.ts';
-import { deepestByMint } from '../lib/dexscreenerClient.ts';
+import { parseLivePrices, deepestByMint } from '../lib/dexscreenerClient.ts';
 import { curveProgressFromLiquidity, parseJupToken, realBuyers, type JupStats, type JupToken, sameName } from '../lib/jupiterTokens.ts';
 import { emptyGmgnData } from '../lib/gmgnClient.ts';
 import { mergeSources } from '../lib/merge.ts';
@@ -41,7 +41,7 @@ import { quickScreen } from '../lib/radarScreen.ts';
 import { EMPTY_AUDIT, parseRugcheckReport } from '../lib/rugcheckClient.ts';
 import { parseMintAccount } from '../lib/solanaClient.ts';
 import { summarizeHealth } from '../lib/health.ts';
-import { buildPicks } from '../lib/picks.ts';
+import { buildPicks, nextInLine, timesTo } from '../lib/picks.ts';
 import { planPosition } from '../lib/sizing.ts';
 import type { SourceHealth } from '../lib/http.ts';
 import type { FeedRow, RadarRow } from '../lib/types.ts';
@@ -1121,7 +1121,10 @@ test('LOCKS: only what is confirmed counts, and a locked coin leads the picks', 
   t.mint = { ...t.mint!, mintAuthorityActive: false, freezeAuthorityActive: false, permanentDelegateActive: false, transferHookActive: false, defaultAccountFrozen: false, nonTransferable: false, transferFeeBps: null };
   t.holders = { ...t.holders!, bundledLaunchPct: 1 };
   t.market = { ...t.market!, liquidityEur: 14_000, lpStatus: 'burned', sellSimulation: { ok: true } as never };
-  assert.deepEqual(summarizeLocks(checkLocks(t)), { shut: 10, total: 10, open: null, unsure: false });
+  assert.deepEqual(summarizeLocks(checkLocks(t)), { shut: 10, total: 10, open: null, unsure: false, why: null });
+  assert.equal(summarizeLocks(checkLocks({ ...t, holders: { ...t.holders!, top10Pct: 31 } })).why, 'top 10 wallets hold 31.0% (limit 25%)', 'says what is wrong');
+  assert.match(summarizeLocks(checkLocks({ ...t, market: { ...t.market!, sellSimulation: null } })).why!, /^not checked yet: a test sale works/);
+  assert.deepEqual([isUnsure({ shut: 9, total: 10, open: 'x' }), isUnsure({ shut: 9, total: 10, open: 'x', unsure: false }), isUnsure(null)], [true, false, false]);
   assert.equal(summarizeLocks(checkLocks({ ...t, market: { ...t.market!, sellSimulation: null } })).unsure, true, 'a check that got no answer is asked again soon');
   const open = (f: (x: TokenAnalysis) => void) => {
     const x = structuredClone(t);
@@ -1521,6 +1524,13 @@ test('NAMES: a recycled name is counted by coin, and sinks a pick within its sec
   assert.deepEqual(buildPicks([], [row('A', 'KEKIUS', 90), row('D', 'Pilly', 50)], [], 20, Date.now(), ix).map((p) => [p.address, p.sameName]), [['D', 0], ['A', 1]]);
 });
 
+test('PRICE: a dead launch pool left on DexScreener is not a price (CTRL)', () => {
+  const pair = (address: string, dexId: string, usd: number | null, buys: number) => ({ chainId: 'solana', dexId, baseToken: { address }, priceUsd: '0.00002304', marketCap: 23_046, ...(usd === null ? {} : { liquidity: { usd } }), txns: { h1: { buys, sells: 0 } } });
+  const got = parseLivePrices([pair('LEFT', 'meteoradbc', null, 0), pair('CURVE', 'pumpfun', null, 4), pair('QUIET', 'raydium', 180_000, 0)]);
+  assert.deepEqual([...got.keys()], ['CURVE', 'QUIET'], 'a real pool with no trades this hour still counts');
+  assert.deepEqual([got.get('CURVE')!.launchPool, got.get('QUIET')!.launchPool], [true, false]);
+});
+
 test('PRICE: tiny prices count their zeros', () => {
   assert.equal(fmtPrice(0.000001337), '$0.0(5)1337');
   assert.equal(fmtPrice(0.00004521), '$0.0(4)4521');
@@ -1704,8 +1714,12 @@ test('V2 Top Picks: one merged list, best first, only coins that currently pass'
     [radar('CAND', 'CANDIDATE', 90), radar('WATCHY', 'WATCH', 60), radar('FAILED', 'NOT_A_HOLD', 30, false), radar('QUEUED', null, 0, true, 'quick'), radar('HELD', 'WATCH', 55)],
     [feedRow('SEEDY', 'STRONG', 70), feedRow('MEH', 'PROMISING', 50), feedRow('DUMPER', 'STRONG', 75, { liveState: 'DUMPING' }), feedRow('CAND', 'STRONG', 99)],
   );
-  assert.deepEqual(picks.map((p) => p.address), ['SEEDY', 'MEH', 'CAND', 'HELD', 'WATCHY'], 'early low caps lead, then the proven ones');
+  assert.deepEqual(picks.map((p) => p.address), ['SEEDY', 'MEH', 'HELD', 'CAND', 'WATCHY'], 'early low caps, then other early coins, then older ones however high they score');
+  assert.deepEqual(picks.map((p) => p.early), [true, true, true, false, false]);
   assert.deepEqual(picks.map((p) => p.lowCap), [true, true, false, false, false]);
+  const wait = (address: string, hours: number, raw: number, over: Partial<FeedRow> = {}) => feedRow(address, 'PROMISING', 30, { ageMinutes: hours * 60, early: { score: 30, raw, verdict: 'TOO_NEW', headline: 'x' }, ...over });
+  assert.deepEqual(nextInLine([wait('LATER', 5, 50), wait('SOON', 11, 60), wait('BABY', 2, 90), wait('GROWN', 13, 90), wait('DUMP', 6, 90, { liveState: 'DUMPING' }), feedRow('PICK', 'STRONG', 70)]).map((r) => r.address), ['SOON', 'LATER'], 'next in line: 3 to 12 hours, alive, strongest first');
+  assert.deepEqual([timesTo(50_000), timesTo(900_000), timesTo(null)], [20, null, null]);
   for (const ageMinutes of [1, 39, 11 * 60, null]) {
     assert.equal(buildPicks([], [], [feedRow('KEK', 'STRONG', 89, { ageMinutes })]).length, 0, `never a pick at ${ageMinutes} min`);
   }

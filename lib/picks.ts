@@ -12,8 +12,21 @@
  *   tier 3  launches passing on their launch score, 10+ minutes old unless
  *           STRONG (not deep-checked yet)
  *
- * Low caps under a day old come first and have their own places: ranked in one
- * list, bigger coins with a longer record would always push them out.
+ * Early coins (12 hours to 3 days) come before older ones, whatever they score.
+ * Hourly prices of 90 coins that were still alive on 24 December 2026:
+ *
+ *   age              12 h   1 day   3 days   5 days   7 days
+ *   already past
+ *   its high          27%    38%     50%      62%      66%
+ *   rose 5x+ later    41%    33%     26%      20%      16%
+ *
+ * Only survivors could be measured, so those are not the odds of a coin picked
+ * today. Every coin seen that day, dead ones included, about 22 hours later:
+ * under 1 hour old 0 of 221 were higher; 12 hours to 3 days old 14 of 39 were
+ * higher, one had doubled and 7 had halved.
+ *
+ * Within the early group, low caps have their own places: ranked in one list,
+ * bigger coins with a longer record would always push them out.
  *
  * Never listed: dead or dumping coins, dropped gems, rejected coins, and
  * coins that only passed the radar's quick screen. A pick is "worth
@@ -44,6 +57,8 @@ export interface PickRow {
   multiple: number | null;
   /** 12 hours to a week old and under $100k: early, but past the hours when nearly all die. */
   lowCap: boolean;
+  /** 12 hours to 3 days old. */
+  early: boolean;
   /** Rug routes confirmed shut; null = not fully checked yet. */
   locks: LockSummary | null;
   /** true = full background check done (tiers 1–2). */
@@ -64,10 +79,13 @@ function launchReason(feed: FeedRow[], address: string): string | null {
 
 export const fullyLocked = (p: Pick<PickRow, 'locks'>): boolean => p.locks !== null && p.locks.open === null;
 
+export const EARLY_MAX_HOURS = 72;
+export const isEarly = (ageHours: number | null): boolean => settled(ageHours) && ageHours! <= EARLY_MAX_HOURS;
+
 export const LOW_CAP = { maxMcapUsd: 100_000, maxAgeHours: 7 * 24 };
 
 export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[], max = 20, now = Date.now(), names: Map<string, Set<string>> = new Map()): PickRow[] {
-  const out = new Map<string, Omit<PickRow, 'lowCap' | 'sameName'>>();
+  const out = new Map<string, Omit<PickRow, 'lowCap' | 'early' | 'sameName'>>();
 
   // Radar: deep-checked young coins (1–21 days).
   for (const r of radar) {
@@ -140,14 +158,39 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
   }
 
   const ranked = [...out.values()]
-    .map((p): PickRow => ({ ...p, sameName: othersNamed(names, p.address, p.symbol), lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours }))
+    .map((p): PickRow => ({ ...p, sameName: othersNamed(names, p.address, p.symbol), early: isEarly(p.ageHours), lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours }))
     .sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1));
-  // Every rug route confirmed shut comes first; low caps lead within each half,
-  // and coins with a recycled name go to the end of it.
-  const half = (locked: boolean): PickRow[] => {
-    const l = ranked.filter((p) => fullyLocked(p) === locked);
+  // Early before older; in each, every rug route confirmed shut comes first, low
+  // caps lead, and coins with a recycled name go to the end.
+  const group = (early: boolean, locked: boolean): PickRow[] => {
+    const l = ranked.filter((p) => p.early === early && fullyLocked(p) === locked);
     const list = [...l.filter((p) => p.lowCap).slice(0, max), ...l.filter((p) => !p.lowCap).slice(0, max)];
     return [...list.filter((p) => p.sameName === 0), ...list.filter((p) => p.sameName > 0)];
   };
-  return [...half(true), ...half(false)];
+  return [...group(true, true), ...group(true, false), ...group(false, true), ...group(false, false)];
 }
+
+/** A coin still too young to be a pick, but alive and passing everything else. */
+export interface NextRow {
+  address: string;
+  symbol: string | null;
+  ageHours: number;
+  marketCapUsd: number | null;
+  holders: number | null;
+  sameName: number;
+}
+
+export const NEXT_MIN_HOURS = 3;
+
+/** ⏳ 3 to 12 hours old: the ones to keep an eye on, strongest first. Not picks. */
+export function nextInLine(feed: FeedRow[], names: Map<string, Set<string>> = new Map(), max = 8): NextRow[] {
+  return feed
+    .filter((f) => f.early?.verdict === 'TOO_NEW' && f.ageMinutes !== null && f.ageMinutes >= NEXT_MIN_HOURS * 60 && !settled(f.ageMinutes / 60))
+    .filter((f) => !f.insufficientData && f.liveState !== 'DEAD' && f.liveState !== 'DUMPING' && f.rugVerdict !== 'HIGH')
+    .sort((a, b) => (b.early!.raw ?? 0) - (a.early!.raw ?? 0))
+    .slice(0, max)
+    .map((f) => ({ address: f.address, symbol: f.symbol, ageHours: f.ageMinutes! / 60, marketCapUsd: f.marketCapEur, holders: f.holderCount, sameName: othersNamed(names, f.address, f.symbol) }));
+}
+
+/** How many times this cap has to grow to reach a target. Arithmetic, not a forecast. */
+export const timesTo = (capUsd: number | null, targetUsd = 1_000_000): number | null => (capUsd !== null && capUsd > 0 && capUsd < targetUsd / 1.5 ? targetUsd / capUsd : null);

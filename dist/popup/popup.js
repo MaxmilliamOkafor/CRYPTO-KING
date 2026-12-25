@@ -248,7 +248,7 @@ var LIVE = {
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
 };
-var LOCK_RETRY_MS = 10 * 6e4;
+var LOCK_RETRY_MS = 3 * 6e4;
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -649,11 +649,12 @@ function checkLocks(a, t = LOCK_LIMITS) {
   const onCurve = a.launch?.bondingCurveComplete === false;
   const age2 = a.identity.ageMinutes;
   return [
-    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up." },
-    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up." },
+    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up.", bad: "more coins can be made" },
+    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up.", bad: "your wallet can be frozen" },
     {
       label: "The pool\u2019s money is locked",
       shut: onCurve ? null : lp === "burned" || lp === "locked" ? true : lp === "unknown" ? null : false,
+      bad: "the pool can be emptied",
       note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : lp === "burned" ? "Burned: gone for good." : lp === "locked" ? "Held by a locker. Some locks run out." : lp === "unknown" ? "Could not be checked." : "The pool can be emptied."
     },
     {
@@ -665,14 +666,15 @@ function checkLocks(a, t = LOCK_LIMITS) {
         not(m?.nonTransferable),
         m == null || m.permanentDelegateActive == null ? null : (m.transferFeeBps ?? 0) <= t.taxBps
       ),
-      note: "Nothing in the token can seize, block or tax your coins."
+      note: "Nothing in the token can seize, block or tax your coins.",
+      bad: "trap code or a sales tax"
     },
-    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found." },
-    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct(h?.devHoldsPct)} (limit ${t.devPct}%).` },
-    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).` },
-    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct(h?.top10Pct)} (limit ${t.top10Pct}%).` },
-    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).` },
-    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age2 === null ? null : settled(age2 / 60), note: "Nearly all coins younger than this die." }
+    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found.", bad: "a test sale failed" },
+    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct(h?.devHoldsPct)} (limit ${t.devPct}%).`, bad: `dev holds ${pct(h?.devHoldsPct)} (limit ${t.devPct}%)` },
+    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).`, bad: `one wallet holds ${pct(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%)` },
+    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct(h?.top10Pct)} (limit ${t.top10Pct}%).`, bad: `top 10 wallets hold ${pct(h?.top10Pct)} (limit ${t.top10Pct}%)` },
+    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).`, bad: `linked wallets hold ${pct(h?.bundledLaunchPct)} (limit ${t.insiderPct}%)` },
+    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age2 === null ? null : settled(age2 / 60), note: "Nearly all coins younger than this die.", bad: `under ${SETTLE_HOURS} hours old` }
   ];
 }
 

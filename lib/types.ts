@@ -447,7 +447,7 @@ export interface GemPortfolioRow {
 }
 
 export type GemsResponse =
-  | { ok: true; gems: TrackedGem[]; portfolio: GemPortfolioRow[] }
+  | { ok: true; gems: TrackedGem[]; prices: KnownPrices; portfolio: GemPortfolioRow[] }
   | { ok: false; error: string };
 
 /** One row of the radar: young (1–21 days), low-cap coins, best first. */
@@ -483,6 +483,7 @@ export type RadarResponse =
   | {
       ok: true;
       rows: RadarRow[];
+      prices: KnownPrices;
       sweptAt: number | null;
       sweeping: boolean;
       /** Coins being watched right now (seen launches + discovery). */
@@ -540,6 +541,8 @@ export interface ClosedPosition {
   openedAt: number;
   closedAt: number;
 }
+/** Address → price in dollars and when it was read. */
+export type KnownPrices = Record<string, { p: number; at: number }>;
 export type PricesResponse = { ok: true; prices: Record<string, { p: number; at: number }> } | { ok: false; error: string };
 export interface LiveCoin {
   address: string;
@@ -591,7 +594,7 @@ export interface HealthRow {
   note: string | null;
 }
 export type PicksResponse =
-  | { ok: true; picks: import('./picks.ts').PickRow[]; overnight: import('./overnight.ts').OvernightRow[]; nightScores: import('./nightLog.ts').NightScore[]; watching: number; scannedLaunches: number; sweptAt: number | null }
+  | { ok: true; picks: import('./picks.ts').PickRow[]; next: import('./picks.ts').NextRow[]; prices: KnownPrices; overnight: import('./overnight.ts').OvernightRow[]; nightScores: import('./nightLog.ts').NightScore[]; watching: number; scannedLaunches: number; sweptAt: number | null }
   | { ok: false; error: string };
 export type HealthResponse = { ok: true; sources: HealthRow[] } | { ok: false; error: string };
 

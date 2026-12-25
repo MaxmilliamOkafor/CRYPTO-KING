@@ -596,7 +596,7 @@ var LIVE = {
   checkAfterMinutes: [15, 60, 360, 1440]
 };
 var PRICES = { everyMs: 2e3, droppedEveryMs: 1e4, maxCoins: 90, staleMs: 6e4 };
-var LOCK_RETRY_MS = 10 * 6e4;
+var LOCK_RETRY_MS = 3 * 6e4;
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -933,11 +933,14 @@ async function fetchLivePrices(mints) {
   const ask = mints.filter((m) => BASE58_RE.test(m)).slice(0, 30);
   if (MOCK_MODE || !DEXSCREENER.enabled || ask.length === 0) return null;
   const json = await fetchJson(`https://api.dexscreener.com/tokens/v1/solana/${ask.join(",")}`, void 0, { lane: "live" });
-  if (!Array.isArray(json)) return null;
+  return Array.isArray(json) ? parseLivePrices(json) : null;
+}
+function parseLivePrices(json) {
   const out = /* @__PURE__ */ new Map();
   for (const [mint, p] of deepestByMint(json)) {
     const m = toMarket(p);
-    out.set(mint, { mcap: m.marketCapUsd, priceUsd: m.priceUsd });
+    if (m.liquidityUsd === null && (m.buys1h ?? 0) + (m.sells1h ?? 0) === 0) continue;
+    out.set(mint, { mcap: m.marketCapUsd, priceUsd: m.priceUsd, launchPool: m.dexId !== null && (CURVE_DEXES.has(m.dexId) || m.dexId === "meteoradbc") });
   }
   return out;
 }
@@ -1436,7 +1439,9 @@ function createLive(deps) {
       if (got) lastPriceOk = now2;
       for (const c of coins.values()) {
         const m = got?.get(c.address);
-        if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, price: m.priceUsd, at: now2 };
+        const left = m?.launchPool === true && peekJupToken(c.address)?.graduated === true;
+        if (left) c.dex = null;
+        else if (m?.mcap && (!c.dex || c.dex.mcap !== m.mcap)) c.dex = { mcap: m.mcap, price: m.priceUsd, at: now2 };
         const j = peekJupToken(c.address);
         const fresh = j && j.at > c.detailAt ? j : null;
         if (fresh) {
@@ -2237,6 +2242,8 @@ function launchReason(feed, address) {
   return (f.holderCount != null && !/holders/.test(f.early.headline) ? `${f.holderCount.toLocaleString("en-US")} holders \xB7 ` : "") + f.early.headline;
 }
 var fullyLocked = (p) => p.locks !== null && p.locks.open === null;
+var EARLY_MAX_HOURS = 72;
+var isEarly = (ageHours) => settled(ageHours) && ageHours <= EARLY_MAX_HOURS;
 var LOW_CAP = { maxMcapUsd: 1e5, maxAgeHours: 7 * 24 };
 function buildPicks(gems, radar, feed, max = 20, now2 = Date.now(), names = /* @__PURE__ */ new Map()) {
   const out = /* @__PURE__ */ new Map();
@@ -2303,13 +2310,17 @@ function buildPicks(gems, radar, feed, max = 20, now2 = Date.now(), names = /* @
       deepChecked: false
     });
   }
-  const ranked = [...out.values()].map((p) => ({ ...p, sameName: othersNamed(names, p.address, p.symbol), lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours })).sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1));
-  const half = (locked) => {
-    const l = ranked.filter((p) => fullyLocked(p) === locked);
+  const ranked = [...out.values()].map((p) => ({ ...p, sameName: othersNamed(names, p.address, p.symbol), early: isEarly(p.ageHours), lowCap: p.marketCapUsd !== null && p.marketCapUsd <= LOW_CAP.maxMcapUsd && p.ageHours !== null && p.ageHours < LOW_CAP.maxAgeHours })).sort((a, b) => a.tier - b.tier || (b.score ?? -1) - (a.score ?? -1));
+  const group = (early, locked) => {
+    const l = ranked.filter((p) => p.early === early && fullyLocked(p) === locked);
     const list = [...l.filter((p) => p.lowCap).slice(0, max), ...l.filter((p) => !p.lowCap).slice(0, max)];
     return [...list.filter((p) => p.sameName === 0), ...list.filter((p) => p.sameName > 0)];
   };
-  return [...half(true), ...half(false)];
+  return [...group(true, true), ...group(true, false), ...group(false, true), ...group(false, false)];
+}
+var NEXT_MIN_HOURS = 3;
+function nextInLine(feed, names = /* @__PURE__ */ new Map(), max = 8) {
+  return feed.filter((f) => f.early?.verdict === "TOO_NEW" && f.ageMinutes !== null && f.ageMinutes >= NEXT_MIN_HOURS * 60 && !settled(f.ageMinutes / 60)).filter((f) => !f.insufficientData && f.liveState !== "DEAD" && f.liveState !== "DUMPING" && f.rugVerdict !== "HIGH").sort((a, b) => (b.early.raw ?? 0) - (a.early.raw ?? 0)).slice(0, max).map((f) => ({ address: f.address, symbol: f.symbol, ageHours: f.ageMinutes / 60, marketCapUsd: f.marketCapEur, holders: f.holderCount, sameName: othersNamed(names, f.address, f.symbol) }));
 }
 
 // lib/radarScreen.ts
@@ -2885,6 +2896,7 @@ function prune(n, now2, t = NURSERY) {
 }
 
 // lib/locks.ts
+var isUnsure = (l) => l != null && (l.unsure ?? l.open !== null);
 var LOCK_LIMITS = { devPct: 2, walletPct: 5, top10Pct: 25, insiderPct: 10, taxBps: 0 };
 var not = (v) => v == null ? null : !v;
 var atMost = (v, max) => v == null ? null : v <= max;
@@ -2897,11 +2909,12 @@ function checkLocks(a, t = LOCK_LIMITS) {
   const onCurve = a.launch?.bondingCurveComplete === false;
   const age = a.identity.ageMinutes;
   return [
-    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up." },
-    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up." },
+    { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up.", bad: "more coins can be made" },
+    { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up.", bad: "your wallet can be frozen" },
     {
       label: "The pool\u2019s money is locked",
       shut: onCurve ? null : lp === "burned" || lp === "locked" ? true : lp === "unknown" ? null : false,
+      bad: "the pool can be emptied",
       note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : lp === "burned" ? "Burned: gone for good." : lp === "locked" ? "Held by a locker. Some locks run out." : lp === "unknown" ? "Could not be checked." : "The pool can be emptied."
     },
     {
@@ -2913,21 +2926,24 @@ function checkLocks(a, t = LOCK_LIMITS) {
         not(m?.nonTransferable),
         m == null || m.permanentDelegateActive == null ? null : (m.transferFeeBps ?? 0) <= t.taxBps
       ),
-      note: "Nothing in the token can seize, block or tax your coins."
+      note: "Nothing in the token can seize, block or tax your coins.",
+      bad: "trap code or a sales tax"
     },
-    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found." },
-    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct3(h?.devHoldsPct)} (limit ${t.devPct}%).` },
-    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct3(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).` },
-    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct3(h?.top10Pct)} (limit ${t.top10Pct}%).` },
-    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct3(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).` },
-    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age === null ? null : settled(age / 60), note: "Nearly all coins younger than this die." }
+    { label: "A test sale works", shut: a.market?.sellSimulation == null ? null : a.market.sellSimulation.ok, note: "A real price quote for selling was found.", bad: "a test sale failed" },
+    { label: "The dev holds almost nothing", shut: atMost(h?.devHoldsPct, t.devPct), note: `Dev: ${pct3(h?.devHoldsPct)} (limit ${t.devPct}%).`, bad: `dev holds ${pct3(h?.devHoldsPct)} (limit ${t.devPct}%)` },
+    { label: "No whale can sink it alone", shut: atMost(h?.largestNonLpWalletPct, t.walletPct), note: `Biggest wallet: ${pct3(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%).`, bad: `one wallet holds ${pct3(h?.largestNonLpWalletPct)} (limit ${t.walletPct}%)` },
+    { label: "Supply is spread out", shut: atMost(h?.top10Pct, t.top10Pct), note: `Top 10 wallets: ${pct3(h?.top10Pct)} (limit ${t.top10Pct}%).`, bad: `top 10 wallets hold ${pct3(h?.top10Pct)} (limit ${t.top10Pct}%)` },
+    { label: "No linked insider wallets", shut: atMost(h?.bundledLaunchPct, t.insiderPct), note: `Insider wallets: ${pct3(h?.bundledLaunchPct)} (limit ${t.insiderPct}%).`, bad: `linked wallets hold ${pct3(h?.bundledLaunchPct)} (limit ${t.insiderPct}%)` },
+    { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age === null ? null : settled(age / 60), note: "Nearly all coins younger than this die.", bad: `under ${SETTLE_HOURS} hours old` }
   ];
 }
 function summarizeLocks(locks2) {
+  const first = locks2.find((l) => l.shut === false) ?? locks2.find((l) => l.shut === null) ?? null;
   return {
     shut: locks2.filter((l) => l.shut === true).length,
     total: locks2.length,
-    open: (locks2.find((l) => l.shut === false) ?? locks2.find((l) => l.shut === null))?.label ?? null,
+    open: first?.label ?? null,
+    why: first === null ? null : first.shut === false ? first.bad : `not checked yet: ${first.label.charAt(0).toLowerCase()}${first.label.slice(1)}`,
     unsure: locks2.some((l) => l.shut === null)
   };
 }
@@ -4471,10 +4487,14 @@ async function handle(msg) {
       const night = (await loadOvernight()).rows;
       const log = await loadNightLog();
       void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
+      const overnight = await shownOvernight(names);
+      const next = nextInLine(feedRows, names);
       return {
         ok: true,
         picks,
-        overnight: await shownOvernight(names),
+        next,
+        prices: knownPrices([...picks, ...next, ...overnight].map((p) => p.address)),
+        overnight,
         nightScores: [8, 24].map((h) => nightScore(log, "overnight", h)).filter((x) => x !== null),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
@@ -5013,7 +5033,7 @@ async function getRadar(force) {
   const stale = !store.sweptAt || Date.now() - store.sweptAt > LONG_HOLD.radarEveryMinutes * 9e4;
   if ((force || stale) && !radarSweep) void runRadarSweep();
   const seen = await loadSeen();
-  return { ok: true, rows: store.rows, sweptAt: store.sweptAt, sweeping: radarSweep !== null, watching: seen.size, checked: store.checked };
+  return { ok: true, rows: store.rows, prices: knownPrices(store.rows.map((r) => r.address)), sweptAt: store.sweptAt, sweeping: radarSweep !== null, watching: seen.size, checked: store.checked };
 }
 function runRadarSweep() {
   if (radarSweep) return radarSweep;
@@ -5088,25 +5108,8 @@ async function lookUpNamesakes(symbols) {
 }
 var priceCache = /* @__PURE__ */ new Map();
 var priceAsk = null;
-async function getPrices(addresses) {
-  const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a) => typeof a === "string" && BASE58_RE4.test(a)) : [])].slice(0, PRICES.maxCoins);
-  await priceAsk;
-  const due2 = want.filter((a) => Date.now() - (priceCache.get(a)?.asked ?? 0) >= PRICES.everyMs * 0.75);
-  if (due2.length) {
-    priceAsk = (async () => {
-      for (let i = 0; i < due2.length; i += 30) {
-        const part = due2.slice(i, i + 30);
-        const got = await fetchLivePrices(part);
-        const now2 = Date.now();
-        for (const a of part) {
-          const old = priceCache.get(a);
-          const p = got?.get(a)?.priceUsd ?? null;
-          priceCache.set(a, p !== null ? { p, at: now2, asked: now2 } : { p: old?.p ?? null, at: old?.at ?? 0, asked: now2 });
-        }
-      }
-    })().finally(() => priceAsk = null);
-    await priceAsk;
-  }
+var lastJupPrices = 0;
+function knownPrices(want) {
   const prices = {};
   for (const a of want) {
     const d = priceCache.get(a);
@@ -5116,6 +5119,35 @@ async function getPrices(addresses) {
     const best = dex && jup ? dex.at >= jup.at ? dex : jup : dex ?? jup;
     if (best) prices[a] = best;
   }
+  return prices;
+}
+async function getPrices(addresses) {
+  const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a) => typeof a === "string" && BASE58_RE4.test(a)) : [])].slice(0, PRICES.maxCoins);
+  await priceAsk;
+  const due2 = want.filter((a) => Date.now() - (priceCache.get(a)?.asked ?? 0) >= PRICES.everyMs * 0.75);
+  if (due2.length) {
+    const now0 = Date.now();
+    priceAsk = (async () => {
+      for (let i = 0; i < due2.length; i += 30) {
+        const part = due2.slice(i, i + 30);
+        const got = await fetchLivePrices(part);
+        const now2 = Date.now();
+        for (const a of part) {
+          const old = priceCache.get(a);
+          const g = got?.get(a);
+          const p = g && !(g.launchPool && peekJupToken(a)?.graduated) ? g.priceUsd : null;
+          priceCache.set(a, p !== null ? { p, at: now2, asked: now2 } : { p: old?.p ?? null, at: old?.at ?? 0, asked: now2 });
+        }
+      }
+      const missing = due2.filter((a) => now0 - (priceCache.get(a)?.at ?? 0) > 1e4 && now0 - (peekJupToken(a)?.at ?? 0) > 1e4);
+      if (missing.length && now0 - lastJupPrices > 1e4) {
+        lastJupPrices = now0;
+        await primeJupTokens(missing, true);
+      }
+    })().finally(() => priceAsk = null);
+    await priceAsk;
+  }
+  const prices = knownPrices(want);
   if (priceCache.size > 2e3) {
     for (const [a, v] of priceCache) if (Date.now() - v.asked > 6e4) priceCache.delete(a);
   }
@@ -5223,8 +5255,8 @@ async function doRadarSweep() {
   const prevRows = new Map(store.rows.map((r) => [r.address, r]));
   const deepDue = [...quick.entries()].filter(([mint]) => {
     const prev = prevRows.get(mint);
-    return !prev?.deepAt || now2 - prev.deepAt > (prev.passed && prev.locks?.unsure ? LOCK_RETRY_MS : LONG_HOLD.reassessHours * 36e5);
-  }).sort((a, b) => b[1].rank - a[1].rank).slice(0, LONG_HOLD.radarDeepChecksPerSweep);
+    return !prev?.deepAt || now2 - prev.deepAt > (prev.passed && isUnsure(prev.locks) ? LOCK_RETRY_MS : LONG_HOLD.reassessHours * 36e5);
+  }).sort((a, b) => Number(prevRows.get(a[0])?.deepAt != null) - Number(prevRows.get(b[0])?.deepAt != null) || Number(isEarly(b[1].ageDays * 24)) - Number(isEarly(a[1].ageDays * 24)) || b[1].rank - a[1].rank).slice(0, LONG_HOLD.radarDeepChecksPerSweep);
   const deep = /* @__PURE__ */ new Map();
   const autoTrack = [];
   for (const [mint, q] of deepDue) {
@@ -5449,7 +5481,7 @@ async function getGems() {
   const sorted = [...gems].sort(
     (a, b) => Number(a.status === "DROPPED") - Number(b.status === "DROPPED") || (b.lastMcap ?? 0) / b.spottedMcap - (a.lastMcap ?? 0) / a.spottedMcap
   );
-  return { ok: true, gems: sorted, portfolio: computeGemPortfolio(gems, EARLY_GEM.reportHorizonsDays) };
+  return { ok: true, gems: sorted, prices: knownPrices(sorted.map((g) => g.address)), portfolio: computeGemPortfolio(gems, EARLY_GEM.reportHorizonsDays) };
 }
 function earlyFor(entry) {
   return assessEarlyGem(entry.analysis, entry.risk, { history: entry.analysis.seen ?? [] });
@@ -5662,7 +5694,7 @@ function applyCheck(g, out, notes) {
   if (g.peakMcap && out.mcap !== null && out.mcap < g.peakMcap * 0.4) {
     fire("drawdown60", "bad", `Down ${Math.round((1 - out.mcap / g.peakMcap) * 100)}% from its peak since you spotted it.`, `\u26A0 ${sym} is down 60%+ from its peak`);
   }
-  g.nextCheckAt = now2 + Math.min(EARLY_GEM.recheckMinutes[e.stage] * 6e4, g.locks.unsure ? LOCK_RETRY_MS : Infinity);
+  g.nextCheckAt = now2 + Math.min(EARLY_GEM.recheckMinutes[e.stage] * 6e4, isUnsure(g.locks) ? LOCK_RETRY_MS : Infinity);
   trimGem(g);
 }
 function snapOf(out) {

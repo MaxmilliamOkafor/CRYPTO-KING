@@ -18,7 +18,7 @@ No keys, no wallet, no setup. After an update, press ↻ on the extension's card
 
 | Tab | What it shows |
 |---|---|
-| 🏆 **Picks** | One short list of coins **12 hours to 21 days old** that pass their checks right now. **🔒 Coins with every lock confirmed come first**, low caps leading. ✓ = full background check done. |
+| 🏆 **Picks** | **Early coins, 12 hours to 3 days old,** that pass their checks right now: every lock confirmed first, low caps leading. Then ⏳ next in line (3–12 hours old). Older coins and the overnight list are folded away below. |
 | 📡 **Launches** | Every new Solana launch, usually within seconds, in groups: ✅ lived 12+ hours and passing · 🆕 dropped in the last minute · ⏳ too new to trust, most promising first. |
 | 🏔 **Radar** | Coins 12 hours to 21 days old, $12k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
 | ⚡ **My coins** | Every coin you follow, **live**: price each second, holders, buyers and the dev's coins, your own profit, and alerts with reasons. |
@@ -84,6 +84,28 @@ Only the last points the same way clearly in both, and it is a drop that has alr
 
 One day of data, and the middle rows are few coins. "Higher" means higher at one moment a day later, not a profit you could have taken.
 
+## 🌱 Why Picks shows coins 12 hours to 3 days old first
+
+Earlier is not better in the first hours, and later is often too late. Hourly prices of 90 coins that were still alive after 4+ days:
+
+| Age | Already past its highest price | Rose 5×+ after this |
+|---|---|---|
+| 12 hours | 27% | 41% |
+| 1 day | 38% | 33% |
+| 3 days | 50% | 26% |
+| 5 days | 62% | 20% |
+| 7 days | 66% | 16% |
+
+**Those are survivors only, so they are not your odds.** Every coin with $15k+ and 100+ holders seen on 24 December 2026, dead ones included, about 22 hours later:
+
+| Age when seen | Coins | Higher | Doubled | Halved |
+|---|---|---|---|---|
+| Under 1 hour | 221 | 0 | 0 | 99% |
+| 12 hours – 3 days | 39 | 14 | 1 (3.3×) | 7 |
+| 3 – 7 days | 28 | 9 | 1 | 4 |
+
+So Picks leads with 12 hours to 3 days, low caps first, then **⏳ next in line** (3 to 12 hours old, passing everything but age). Older coins and the overnight list are folded away underneath. "$1M would be 13×" is arithmetic, not a forecast.
+
 ## 👥 Recycled names
 
 Rugs often reuse a name. Coins 12+ hours old, about 20 hours apart:
@@ -99,7 +121,7 @@ A namesake counts if it is under 7 days old and has 100+ holders. So recycled na
 
 ## 🌙 The overnight list
 
-At the top of Picks: coins 7+ days old with $40k+ in the pool, 1,000+ holders, every lock confirmed, and not already falling. From the same test, about 20 hours apart:
+At the bottom of Picks: coins 7+ days old with $40k+ in the pool, 1,000+ holders, every lock confirmed, and not already falling. From the same test, about 20 hours apart:
 
 | Coins | Number | Halved | Down 20%+ | Average |
 |---|---|---|---|---|

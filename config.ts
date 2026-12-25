@@ -811,7 +811,7 @@ export const LIVE = {
 export const PRICES = { everyMs: 2_000, droppedEveryMs: 10_000, maxCoins: 90, staleMs: 60_000 } as const;
 
 /** A lock that could not be checked (a source didn't answer) is asked again this soon, not hours later. */
-export const LOCK_RETRY_MS = 10 * 60_000;
+export const LOCK_RETRY_MS = 3 * 60_000;
 
 export const SIGNALS = {
   staleMs: 6 * 60_000,

@@ -43,6 +43,7 @@ const options = {
     'content/content': 'content/content.ts',
     'popup/popup': 'popup/popup.ts',
     'dashboard/dashboard': 'dashboard/dashboard.ts',
+    'offscreen/alarm': 'offscreen/alarm.ts',
   },
   bundle: true,
   format: 'esm', // fine for the module service worker; content/popup bundles have no imports left after bundling
@@ -71,6 +72,7 @@ function copyStatic() {
   writeDistManifest();
   cpSync('popup/popup.html', 'dist/popup/popup.html');
   cpSync('popup/popup.css', 'dist/popup/popup.css');
+  cpSync('offscreen/alarm.html', 'dist/offscreen/alarm.html');
   cpSync('dashboard/dashboard.html', 'dist/dashboard/dashboard.html');
   cpSync('dashboard/dashboard.css', 'dist/dashboard/dashboard.css');
   writeIcons();

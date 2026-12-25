@@ -12,6 +12,7 @@ import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { GRADE_META, KING_GRADE, LIVE_FEED } from '../config.ts';
 import { capCurve } from '../lib/capCurve.ts';
 import { isNamesake, nameIndex, othersNamed } from '../lib/names.ts';
+import { nightDue, nightScore, noteListed } from '../lib/nightLog.ts';
 import { overnightRow } from '../lib/overnight.ts';
 import { checkLocks, summarizeLocks } from '../lib/locks.ts';
 import { computeKingGrade, gradeBlurb, gradeLabel } from '../lib/kingGrade.ts';
@@ -1518,6 +1519,21 @@ test('NAMES: a recycled name is counted by coin, and sinks a pick within its sec
   assert.deepEqual(buildPicks([], [row('A', 'KEKIUS', 90), row('D', 'Pilly', 50)], [], 20, Date.now(), ix).map((p) => [p.address, p.sameName]), [['D', 0], ['A', 1]]);
 });
 
+test('NIGHT LOG: the list is marked on what it really listed, dead coins included', () => {
+  const H = 3_600_000;
+  const rows = [{ address: 'A', symbol: 'A', marketCapUsd: 100 }, { address: 'B', symbol: 'B', marketCapUsd: 200 }];
+  let log = noteListed([], rows, 'overnight', 0);
+  assert.equal(log.length, 2);
+  assert.equal(noteListed(log, rows, 'overnight', 5 * H), log, 'once a day per coin');
+  assert.equal(noteListed(log, rows, 'overnight', 25 * H).length, 4);
+  assert.equal(nightDue(log[0], 7 * H), null);
+  assert.deepEqual(nightDue(log[0], 8.5 * H), { hours: 8, missed: false });
+  assert.deepEqual(nightDue(log[0], 12 * H), { hours: 8, missed: true }, 'a price hours late is not an answer');
+  assert.equal(nightScore(log, 'overnight', 8), null);
+  log = [{ ...log[0], after: { 8: 1.2 } }, { ...log[1], after: { 8: 0 } }, { ...log[0], after: { 8: null } }];
+  assert.deepEqual(nightScore(log, 'overnight', 8), { hours: 8, checked: 2, up: 1, halved: 1, average: 0.6 });
+});
+
 test('OVERNIGHT: old, deep, spread out and not already falling; unknown never passes', () => {
   const now = 1_800_000_000_000;
   const base = jt({ createdMs: now - 30 * 86_400_000, at: now, holderCount: 5_000, marketCapUsd: 900_000 });
@@ -1753,7 +1769,9 @@ test('signals: danger is named, with its reason', () => {
   assert.equal(rule(track(20, (t) => (t > 18 ? { liquidity: 6_000 } : {}))), 'WARN:liquidity', 'money out, price unchanged');
   assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 32_000, liquidity: 12_000 } : {}))).startsWith('WARN'), false, 'liquidity falling WITH the price is not a pull');
   assert.equal(rule(track(20, (t) => ({ holders: Math.round(300 - t * 2) }))), 'WARN:holders');
-  assert.equal(rule(track(20, (t) => (t > 18 ? { mcap: 20_000, liquidity: 9_000 } : {}))), 'CALM:falling');
+  assert.equal(rule(track(20, (t) => (t > 19 ? { mcap: 20_000, liquidity: 9_000 } : {}))), 'WARN:crash');
+  assert.equal(rule(track(20, (t) => ({ mcap: t < 16 ? 50_000 : 50_000 - (t - 16) * 4_500 }))), 'CALM:falling', 'a slower slide is said, not shouted');
+  assert.match(judge(track(20, (t) => (t > 19.5 ? { mcap: 34_000 } : {})), ok).title, /^Crashing: down 32% in \d+ seconds\.$/);
   assert.equal(rule(track(20, (t) => (t > 19 ? { mcap: null, liquidity: 0 } : {}))), 'EXIT:drained');
   assert.notEqual(rule(track(20, (t) => (t === 20 ? { mcap: null, liquidity: 0 } : {}))), 'EXIT:drained', 'one bad reading is not a rug');
   assert.equal(rule(track(20, () => ({ sells: 80, buys: 30, netBuyers: -9 }))), 'CALM:selling');
@@ -1777,7 +1795,7 @@ test('signals: your own entry decides stop, trailing exit and profit', () => {
 });
 
 test('signals: only facts and your own lines may pop up', () => {
-  for (const r of ['drained', 'dev-sold', 'liquidity', 'stop', 'trail', 'profit-2x']) assert.ok(popsUp(r), r);
+  for (const r of ['drained', 'crash', 'dev-sold', 'liquidity', 'stop', 'trail', 'profit-2x']) assert.ok(popsUp(r), r);
   for (const r of ['holders', 'chasing', 'falling', 'selling', 'calm']) assert.ok(!popsUp(r), r);
   const old = (kind: 'EXIT' | 'WARN', rule: string): AlertEntry => ({ id: rule, address: 'A', symbol: 'A', kind, rule, title: '', at: 0, mcap: 10, after: {} });
   assert.deepEqual(upgradeLog([old('EXIT', 'stop'), old('EXIT', 'dev-sold'), old('EXIT', 'collapse'), old('WARN', 'pressure'), old('WARN', 'entry'), old('EXIT', 'drained')]).map((e) => `${e.kind}:${e.rule}`), ['LIMIT:stop', 'WARN:dev-sold', 'EXIT:drained']);

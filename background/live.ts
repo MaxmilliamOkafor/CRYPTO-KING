@@ -3,8 +3,9 @@
  *
  * While the panel's "My coins" tab is open: price every second (one DexScreener
  * request for all of them), holders / buyers / the dev's balance every few
- * seconds (one Jupiter request). While it is closed: a short burst every
- * minute, so alerts keep working. Read-only: it can only tell, never trade.
+ * seconds (one Jupiter request). While it is closed: the same every two seconds
+ * if the user holds a coin (a rug can be over within a minute), otherwise a
+ * short burst every minute. Read-only: it can only tell, never trade.
  */
 
 import { EXIT_REALITY, LIVE, MOCK_MODE } from '../config.ts';
@@ -31,7 +32,10 @@ export interface LiveDeps {
   /** Full background check for coins the tracker doesn't cover. */
   check: (address: string) => Promise<{ passes: boolean; blocker: string | null } | null>;
   measure: (mints: string[]) => Promise<Map<string, { mcap: number | null; dead: boolean }>>;
-  notify: (id: string, title: string, message: string) => void;
+  /** `loud`: the user holds this coin and something is wrong. */
+  notify: (id: string, title: string, message: string, loud: boolean) => void;
+  /** Any extension call: Chrome stops a worker that makes none for 30 s. */
+  stayAwake: () => void;
 }
 
 interface Coin extends Followed {
@@ -57,6 +61,7 @@ const POSITIONS = 'ck:positions';
 const CLOSED = 'ck:closed';
 const LOG = 'ck:alert-log';
 const SESSION = 'ck:live';
+const ALARM = 'ck:alarm';
 const CHECK_EVERY_MS = 10 * 60_000;
 const ORDER: Record<CallKind, number> = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, CALM: 4, WAIT: 5 };
 
@@ -66,8 +71,11 @@ export function createLive(deps: LiveDeps) {
   let positions: Record<string, Position> = {};
   let closed: ClosedPosition[] = [];
   let log: AlertEntry[] = [];
+  let alarm = true;
   let loaded: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let timerMs = 0;
+  let lastAwake = 0;
   let pricing = false;
   let detailing = false;
   let lastDetail = 0;
@@ -79,7 +87,8 @@ export function createLive(deps: LiveDeps) {
 
   function load(): Promise<void> {
     loaded ??= (async () => {
-      const d = await chrome.storage.local.get([POSITIONS, CLOSED, LOG]);
+      const d = await chrome.storage.local.get([POSITIONS, CLOSED, LOG, ALARM]);
+      alarm = d[ALARM] !== false;
       positions = (d[POSITIONS] as Record<string, Position> | undefined) ?? {};
       closed = (d[CLOSED] as ClosedPosition[] | undefined) ?? [];
       log = upgradeLog((d[LOG] as AlertEntry[] | undefined) ?? []);
@@ -216,7 +225,7 @@ export function createLive(deps: LiveDeps) {
     const fired = events.filter(({ rule }) => {
       const last = c.seen[rule];
       const quiet = last !== undefined && now - last < LIVE.alertQuietMs;
-      if (!quiet && now - c.since[rule] < LIVE.alertConfirmMs) return false; // not confirmed yet
+      if (!quiet && now - c.since[rule] < (rule === 'crash' ? LIVE.crashConfirmMs : LIVE.alertConfirmMs)) return false; // not confirmed yet
       c.seen[rule] = now;
       return !quiet;
     });
@@ -226,7 +235,7 @@ export function createLive(deps: LiveDeps) {
     await chrome.storage.local.set({ [LOG]: log });
     if (c.source === 'gem') return; // the tracker has its own alerts for gems it follows
     const loud = fired.filter((e) => popsUp(e.rule));
-    if (loud.length) deps.notify(`${c.address}-${loud[0].rule}`, `${CALL_META[loud[0].kind].label}: ${c.symbol ?? `${c.address.slice(0, 4)}…`}`, `${loud.map((e) => e.why).join(' ')} Click to open.`);
+    if (loud.length) deps.notify(`${c.address}-${loud[0].rule}`, `${CALL_META[loud[0].kind].label}: ${c.symbol ?? `${c.address.slice(0, 4)}…`}`, `${loud.map((e) => e.why).join(' ')} Click to open.`, alarm && c.address in positions && loud.some((e) => e.kind !== 'PROFIT'));
   }
 
   async function save(now: number): Promise<void> {
@@ -273,7 +282,7 @@ export function createLive(deps: LiveDeps) {
       };
     });
     rows.sort((a, b) => Number(b.position !== null) - Number(a.position !== null) || ORDER[a.call.kind] - ORDER[b.call.kind] || (b.mcap ?? 0) - (a.mcap ?? 0));
-    return { at: now, live: now - lastPriceOk < 10_000, coins: rows, alerts: log.slice(0, 12), score: scoreAlerts(log), closed: closed.slice(0, 50) };
+    return { at: now, live: now - lastPriceOk < 10_000, coins: rows, alerts: log.slice(0, 12), score: scoreAlerts(log), closed: closed.slice(0, 50), alarm };
   }
 
   function broadcast(): void {
@@ -287,8 +296,22 @@ export function createLive(deps: LiveDeps) {
     }
   }
 
+  /** One clock: every second for an open panel, every two for coins the user
+   *  holds, none otherwise. */
+  function setClock(): void {
+    const ms = ports.size > 0 ? LIVE.priceEveryMs : Object.keys(positions).length > 0 ? LIVE.guardEveryMs : 0;
+    if (ms === timerMs) return;
+    if (timer) clearInterval(timer);
+    timerMs = ms;
+    timer = ms ? setInterval(() => void beat().catch(warn), ms) : null;
+  }
+
   async function beat(): Promise<void> {
     const now = Date.now();
+    if (now - lastAwake > 20_000) {
+      lastAwake = now;
+      deps.stayAwake();
+    }
     if (now - lastFollow > 10_000) await refreshFollowed();
     if (now - lastDetail > LIVE.detailEveryMs) void pollDetails();
     errands(now);
@@ -300,15 +323,14 @@ export function createLive(deps: LiveDeps) {
     ports.add(port);
     port.onDisconnect.addListener(() => {
       ports.delete(port);
-      if (ports.size === 0 && timer) {
-        clearInterval(timer);
-        timer = null;
+      if (ports.size === 0) {
+        setClock();
         void save(Date.now());
       }
     });
     void load().then(() => {
       lastFollow = 0; // show changes made elsewhere at once
-      if (!timer && ports.size > 0) timer = setInterval(() => void beat().catch(warn), LIVE.priceEveryMs);
+      setClock();
       return beat();
     }).catch(warn);
   }
@@ -321,7 +343,8 @@ export function createLive(deps: LiveDeps) {
     if (MOCK_MODE) return;
     await load();
     await scoreDue();
-    if (ports.size > 0) return;
+    setClock(); // after a worker restart this puts the guard back
+    if (timer) return;
     await refreshFollowed();
     if (coins.size === 0) return;
     for (let i = 0; i < 2 && ports.size === 0; i++) {
@@ -352,11 +375,17 @@ export function createLive(deps: LiveDeps) {
   return {
     attach,
     minute,
+    async setAlarm(on: boolean): Promise<void> {
+      await load();
+      alarm = on;
+      await chrome.storage.local.set({ [ALARM]: on });
+    },
     async setPosition(address: string, symbol: string | null, entryMcap: number, amountUsd: number | null): Promise<void> {
       await load();
       const old = positions[address];
       positions[address] = { symbol: symbol ?? old?.symbol ?? null, entryMcap, amountUsd, at: old?.at ?? Date.now(), peakMcap: Math.max(entryMcap, old?.entryMcap === entryMcap ? old.peakMcap : 0) }; // a corrected entry starts its peak afresh
       await chrome.storage.local.set({ [POSITIONS]: positions });
+      setClock();
       await refreshFollowed();
     },
     async closePosition(address: string): Promise<void> {
@@ -369,6 +398,7 @@ export function createLive(deps: LiveDeps) {
       closed = closed.slice(0, 200);
       delete positions[address];
       await chrome.storage.local.set({ [POSITIONS]: positions, [CLOSED]: closed });
+      setClock();
       await refreshFollowed();
     },
     async snapshot(): Promise<LiveView> {

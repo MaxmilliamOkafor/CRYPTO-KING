@@ -57,6 +57,7 @@ import {
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { fetchSellQuote } from '../lib/jupiterClient.ts';
 import { isNamesake, nameIndex, nameKey, othersNamed, type Named } from '../lib/names.ts';
+import { nightDue, nightScore, noteListed, type NightEntry } from '../lib/nightLog.ts';
 import { OVERNIGHT, overnightRow, type OvernightRow } from '../lib/overnight.ts';
 import { checkLocks, summarizeLocks } from '../lib/locks.ts';
 import { settled, SETTLE_HOURS } from '../lib/youth.ts';
@@ -251,18 +252,16 @@ async function handle(
       // even if the alarm hasn't fired yet (fresh install).
       const radar = await getRadar(false);
       const { gems } = await loadGems();
-      const names = nameIndex([
-        ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
-        ...[...(await loadSeen())].map(([mint, s]) => ({ mint, symbol: s.s })),
-        ...[...(await loadNamesakes()).values()].flatMap((n) => n.coins),
-      ]);
+      const names = await knownNames();
       const picks = buildPicks(gems, radar.ok ? radar.rows : [], feedRows, undefined, undefined, names);
       const night = (await loadOvernight()).rows;
+      const log = await loadNightLog();
       void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
       return {
         ok: true,
         picks,
-        overnight: night.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
+        overnight: await shownOvernight(names),
+        nightScores: [8, 24].map((h) => nightScore(log, 'overnight', h)).filter((x) => x !== null),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null,
@@ -288,6 +287,13 @@ async function handle(
       return { ok: true, view: await live.snapshot() };
     case 'CLOSE_POSITION':
       await live.closePosition(msg.address);
+      return { ok: true, view: await live.snapshot() };
+    case 'ALARM':
+      if (msg.do === 'test') await soundAlarm(true);
+      else {
+        if (msg.do === 'off') await stopAlarm();
+        await live.setAlarm(msg.do === 'on');
+      }
       return { ok: true, view: await live.snapshot() };
     case 'GET_LH_ACCURACY': {
       const entries = await loadLhLedger();
@@ -734,6 +740,22 @@ async function sweepWatchlist(): Promise<void> {
 
 const PASSING = new Set<string>(['CANDIDATE', 'STRONG', 'WATCH', 'PROMISING']);
 
+const ALARM_URL = ICON_URL.replace(/icons\/.*$/, 'offscreen/alarm.html');
+
+async function stopAlarm(): Promise<void> {
+  await chrome.offscreen.closeDocument().catch(() => undefined); // none open
+}
+
+async function soundAlarm(test = false): Promise<void> {
+  await stopAlarm();
+  await chrome.offscreen
+    .createDocument({ url: ALARM_URL + (test ? '#test' : ''), reasons: ['AUDIO_PLAYBACK' as chrome.offscreen.Reason], justification: 'Sounds an alarm when a coin the user holds crashes.' })
+    .catch((e: unknown) => console.warn('[CRYPTO-KING] alarm', e));
+}
+// Clicking the alert or closing it silences the alarm.
+chrome.notifications.onClicked.addListener(() => void stopAlarm());
+chrome.notifications.onClosed.addListener((_id, byUser) => void (byUser && stopAlarm()));
+
 const live = createLive({
   async followed() {
     const watched = (await loadWatchlist()).map((w) => ({ address: w.address, symbol: w.symbol, source: 'watch' as const }));
@@ -756,8 +778,11 @@ const live = createLive({
     return { passes, blocker: passes ? null : ((rooted ? out.result.disqualifiers[0] : out.early.disqualifiers[0]) ?? null) };
   },
   measure: measureNow,
-  notify(id, title, message) {
-    chrome.notifications.create(`ck-gem-${id}`, { type: 'basic', iconUrl: ICON_URL, title, message, priority: 2 });
+  stayAwake: () => void chrome.runtime.getPlatformInfo(),
+  notify(id, title, message, loud) {
+    // A loud one stays on screen until it is dealt with.
+    chrome.notifications.create(`ck-gem-${id}`, { type: 'basic', iconUrl: ICON_URL, title, message, priority: 2, requireInteraction: loud });
+    if (loud) void soundAlarm();
   },
 });
 
@@ -1063,6 +1088,21 @@ async function lookUpNamesakes(symbols: Array<string | null>): Promise<void> {
   }
 }
 
+/** Every name in use that we know of → the coins using it. */
+async function knownNames(): Promise<Map<string, Set<string>>> {
+  return nameIndex([
+    ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
+    ...[...(await loadSeen())].map(([mint, s]) => ({ mint, symbol: s.s })),
+    ...[...(await loadNamesakes()).values()].flatMap((n) => n.coins),
+  ]);
+}
+
+/** The overnight list exactly as the user sees it. */
+async function shownOvernight(names?: Map<string, Set<string>>): Promise<OvernightRow[]> {
+  const ix = names ?? (await knownNames());
+  return (await loadOvernight()).rows.filter((r) => othersNamed(ix, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows);
+}
+
 /* 🌙 Older, deeper coins with every lock shut (lib/overnight.ts). */
 const OVERNIGHT_KEY = 'ck:overnight';
 interface OvernightStore {
@@ -1094,6 +1134,32 @@ async function updateOvernight(found: Set<string>, now: number): Promise<void> {
   }
   const store: OvernightStore = { checked, rows: good.filter((r) => checked[r.m].locked).map((r) => r.row) };
   await chrome.storage.local.set({ [OVERNIGHT_KEY]: store });
+}
+
+/* 📓 The overnight list marks itself (lib/nightLog.ts). */
+const NIGHT_LOG_KEY = 'ck:night-log';
+
+async function loadNightLog(): Promise<NightEntry[]> {
+  const v = (await chrome.storage.local.get(NIGHT_LOG_KEY))[NIGHT_LOG_KEY];
+  return Array.isArray(v) ? (v as NightEntry[]) : [];
+}
+
+/** Write down what the user is being shown, and look up what is due. */
+async function updateNightLog(shown: OvernightRow[], now: number): Promise<void> {
+  let log = await loadNightLog();
+  const before = log;
+  log = noteListed(log, shown, 'overnight', now);
+  const due = log.map((e) => ({ e, d: nightDue(e, now) })).filter((x) => x.d !== null);
+  const got = await measureNow([...new Set(due.filter((x) => !x.d!.missed).map((x) => x.e.address))].slice(0, 100));
+  let changed = log !== before;
+  for (const { e, d } of due) {
+    const m = got.get(e.address);
+    const v = d!.missed ? null : m?.dead ? 0 : m?.mcap ? m.mcap / e.mcap : undefined;
+    if (v === undefined) continue; // no answer: ask again next minute
+    e.after[String(d!.hours)] = v;
+    changed = true;
+  }
+  if (changed) await chrome.storage.local.set({ [NIGHT_LOG_KEY]: log });
 }
 
 async function doRadarSweep(): Promise<void> {
@@ -1213,6 +1279,7 @@ async function doRadarSweep(): Promise<void> {
   });
 
   await updateOvernight(steady, now);
+  await updateNightLog(await shownOvernight(), now);
 
   // Best finds go straight into the gem tracker (alerts while you hold).
   for (const { mint, out } of autoTrack) await enlistGem(mint, out, 'auto');

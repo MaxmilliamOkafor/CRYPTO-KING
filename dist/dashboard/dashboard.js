@@ -43,6 +43,8 @@ var LIVE = {
   maxCoins: 30,
   /** Price: one request a second covers every coin (its limit is 300 a minute). */
   priceEveryMs: 1e3,
+  /** The same with the panel closed, while the user holds a coin. */
+  guardEveryMs: 2e3,
   /** Holders, buyers and the dev's balance, all coins in one request. Shares
    *  Jupiter's ~60 a minute with the scanner, so it can't run every second. */
   detailEveryMs: 5e3,
@@ -58,6 +60,8 @@ var LIVE = {
   alertQuietMs: 20 * 6e4,
   /** …and must hold this long before it fires, so one odd tick can't. */
   alertConfirmMs: 6e3,
+  /** A crash is told sooner: seconds matter, and a wild single price is already filtered. */
+  crashConfirmMs: 1500,
   logMax: 400,
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
@@ -81,6 +85,9 @@ var SIGNALS = {
   trailFromMultiple: 1.8,
   trailPct: 40,
   fastDropPct: 20,
+  /** 💥 This far below the highest price of the last minute or so. */
+  crashPct: 25,
+  crashWindowMs: 75e3,
   minTrades: 20,
   sellHeavy: 1.5,
   profitMultiple: 2,

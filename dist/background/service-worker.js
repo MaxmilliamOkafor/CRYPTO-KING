@@ -572,6 +572,8 @@ var LIVE = {
   maxCoins: 30,
   /** Price: one request a second covers every coin (its limit is 300 a minute). */
   priceEveryMs: 1e3,
+  /** The same with the panel closed, while the user holds a coin. */
+  guardEveryMs: 2e3,
   /** Holders, buyers and the dev's balance, all coins in one request. Shares
    *  Jupiter's ~60 a minute with the scanner, so it can't run every second. */
   detailEveryMs: 5e3,
@@ -587,6 +589,8 @@ var LIVE = {
   alertQuietMs: 20 * 6e4,
   /** …and must hold this long before it fires, so one odd tick can't. */
   alertConfirmMs: 6e3,
+  /** A crash is told sooner: seconds matter, and a wild single price is already filtered. */
+  crashConfirmMs: 1500,
   logMax: 400,
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
@@ -610,6 +614,9 @@ var SIGNALS = {
   trailFromMultiple: 1.8,
   trailPct: 40,
   fastDropPct: 20,
+  /** 💥 This far below the highest price of the last minute or so. */
+  crashPct: 25,
+  crashWindowMs: 75e3,
   minTrades: 20,
   sellHeavy: 1.5,
   profitMultiple: 2,
@@ -1246,7 +1253,7 @@ function sparkline(s, n = 40) {
 }
 
 // lib/signals.ts
-var popsUp = (rule) => /^(drained|dev-sold|liquidity|stop|trail|profit-)/.test(rule);
+var popsUp = (rule) => /^(drained|crash|dev-sold|liquidity|stop|trail|profit-)/.test(rule);
 var CALL_META = {
   EXIT: { label: "\u{1F534} RUGGED: POOL EMPTY", color: "#8a1f1f", text: "#ffffff" },
   LIMIT: { label: "\u{1F3AF} YOUR LIMIT HIT", color: "#8a1f1f", text: "#ffffff" },
@@ -1283,6 +1290,10 @@ function judge(series, ctx, c = SIGNALS) {
   }
   if (mcap === null && events.length === 0) return wait("No live price right now.");
   const recent = (ms) => priced.filter((x2) => end - x2.t <= ms);
+  const top = recent(c.crashWindowMs).reduce((a, x2) => a === null || x2.mcap > a.mcap ? x2 : a, null);
+  if (top && mcap !== null && mcap <= top.mcap * (1 - c.crashPct / 100)) {
+    out("WARN", "crash", `Crashing: down ${Math.round(-pct2(mcap, top.mcap))}% in ${Math.max(1, Math.round((end - top.t) / 1e3))} seconds.`);
+  }
   const devNow = latest(series, "devPct", c.staleMs);
   const devMax = Math.max(...series.map((x2) => x2.devPct ?? 0));
   if (devNow !== null && devMax - devNow >= c.devSoldPoints && devNow <= devMax * (1 - c.devSoldShare)) {
@@ -1345,6 +1356,7 @@ var POSITIONS = "ck:positions";
 var CLOSED = "ck:closed";
 var LOG = "ck:alert-log";
 var SESSION = "ck:live";
+var ALARM = "ck:alarm";
 var CHECK_EVERY_MS = 10 * 6e4;
 var ORDER = { EXIT: 0, LIMIT: 1, WARN: 2, PROFIT: 3, CALM: 4, WAIT: 5 };
 function createLive(deps) {
@@ -1353,8 +1365,11 @@ function createLive(deps) {
   let positions = {};
   let closed = [];
   let log = [];
+  let alarm = true;
   let loaded = null;
   let timer = null;
+  let timerMs = 0;
+  let lastAwake = 0;
   let pricing = false;
   let detailing = false;
   let lastDetail = 0;
@@ -1364,7 +1379,8 @@ function createLive(deps) {
   let lastPriceOk = 0;
   function load() {
     loaded ??= (async () => {
-      const d = await chrome.storage.local.get([POSITIONS, CLOSED, LOG]);
+      const d = await chrome.storage.local.get([POSITIONS, CLOSED, LOG, ALARM]);
+      alarm = d[ALARM] !== false;
       positions = d[POSITIONS] ?? {};
       closed = d[CLOSED] ?? [];
       log = upgradeLog(d[LOG] ?? []);
@@ -1497,7 +1513,7 @@ function createLive(deps) {
     const fired = events.filter(({ rule }) => {
       const last = c.seen[rule];
       const quiet = last !== void 0 && now2 - last < LIVE.alertQuietMs;
-      if (!quiet && now2 - c.since[rule] < LIVE.alertConfirmMs) return false;
+      if (!quiet && now2 - c.since[rule] < (rule === "crash" ? LIVE.crashConfirmMs : LIVE.alertConfirmMs)) return false;
       c.seen[rule] = now2;
       return !quiet;
     });
@@ -1507,7 +1523,7 @@ function createLive(deps) {
     await chrome.storage.local.set({ [LOG]: log });
     if (c.source === "gem") return;
     const loud = fired.filter((e) => popsUp(e.rule));
-    if (loud.length) deps.notify(`${c.address}-${loud[0].rule}`, `${CALL_META[loud[0].kind].label}: ${c.symbol ?? `${c.address.slice(0, 4)}\u2026`}`, `${loud.map((e) => e.why).join(" ")} Click to open.`);
+    if (loud.length) deps.notify(`${c.address}-${loud[0].rule}`, `${CALL_META[loud[0].kind].label}: ${c.symbol ?? `${c.address.slice(0, 4)}\u2026`}`, `${loud.map((e) => e.why).join(" ")} Click to open.`, alarm && c.address in positions && loud.some((e) => e.kind !== "PROFIT"));
   }
   async function save(now2) {
     lastSave = now2;
@@ -1552,7 +1568,7 @@ function createLive(deps) {
       };
     });
     rows.sort((a, b) => Number(b.position !== null) - Number(a.position !== null) || ORDER[a.call.kind] - ORDER[b.call.kind] || (b.mcap ?? 0) - (a.mcap ?? 0));
-    return { at: now2, live: now2 - lastPriceOk < 1e4, coins: rows, alerts: log.slice(0, 12), score: scoreAlerts(log), closed: closed.slice(0, 50) };
+    return { at: now2, live: now2 - lastPriceOk < 1e4, coins: rows, alerts: log.slice(0, 12), score: scoreAlerts(log), closed: closed.slice(0, 50), alarm };
   }
   function broadcast() {
     const v = view();
@@ -1564,8 +1580,19 @@ function createLive(deps) {
       }
     }
   }
+  function setClock() {
+    const ms = ports.size > 0 ? LIVE.priceEveryMs : Object.keys(positions).length > 0 ? LIVE.guardEveryMs : 0;
+    if (ms === timerMs) return;
+    if (timer) clearInterval(timer);
+    timerMs = ms;
+    timer = ms ? setInterval(() => void beat().catch(warn), ms) : null;
+  }
   async function beat() {
     const now2 = Date.now();
+    if (now2 - lastAwake > 2e4) {
+      lastAwake = now2;
+      deps.stayAwake();
+    }
     if (now2 - lastFollow > 1e4) await refreshFollowed();
     if (now2 - lastDetail > LIVE.detailEveryMs) void pollDetails();
     errands(now2);
@@ -1576,15 +1603,14 @@ function createLive(deps) {
     ports.add(port);
     port.onDisconnect.addListener(() => {
       ports.delete(port);
-      if (ports.size === 0 && timer) {
-        clearInterval(timer);
-        timer = null;
+      if (ports.size === 0) {
+        setClock();
         void save(Date.now());
       }
     });
     void load().then(() => {
       lastFollow = 0;
-      if (!timer && ports.size > 0) timer = setInterval(() => void beat().catch(warn), LIVE.priceEveryMs);
+      setClock();
       return beat();
     }).catch(warn);
   }
@@ -1594,7 +1620,8 @@ function createLive(deps) {
     if (MOCK_MODE) return;
     await load();
     await scoreDue();
-    if (ports.size > 0) return;
+    setClock();
+    if (timer) return;
     await refreshFollowed();
     if (coins.size === 0) return;
     for (let i = 0; i < 2 && ports.size === 0; i++) {
@@ -1622,11 +1649,17 @@ function createLive(deps) {
   return {
     attach,
     minute,
+    async setAlarm(on) {
+      await load();
+      alarm = on;
+      await chrome.storage.local.set({ [ALARM]: on });
+    },
     async setPosition(address, symbol, entryMcap, amountUsd) {
       await load();
       const old = positions[address];
       positions[address] = { symbol: symbol ?? old?.symbol ?? null, entryMcap, amountUsd, at: old?.at ?? Date.now(), peakMcap: Math.max(entryMcap, old?.entryMcap === entryMcap ? old.peakMcap : 0) };
       await chrome.storage.local.set({ [POSITIONS]: positions });
+      setClock();
       await refreshFollowed();
     },
     async closePosition(address) {
@@ -1639,6 +1672,7 @@ function createLive(deps) {
       closed = closed.slice(0, 200);
       delete positions[address];
       await chrome.storage.local.set({ [POSITIONS]: positions, [CLOSED]: closed });
+      setClock();
       await refreshFollowed();
     },
     async snapshot() {
@@ -2982,6 +3016,29 @@ function gemBackgroundCheck(a, risk, quality) {
     blockers.push("Creator's launch history not checked yet.");
   }
   return { gem: blockers.length === 0, blockers };
+}
+
+// lib/nightLog.ts
+var NIGHT_LOG = { hours: [8, 24], everyHours: 24, max: 1500 };
+var H = 36e5;
+function noteListed(log, rows, list, now2, c = NIGHT_LOG) {
+  const recent = new Set(log.filter((e) => e.list === list && now2 - e.at < c.everyHours * H).map((e) => e.address));
+  const add = rows.filter((r) => !recent.has(r.address) && r.marketCapUsd > 0).map((r) => ({ address: r.address, symbol: r.symbol, at: now2, mcap: r.marketCapUsd, list, after: {} }));
+  return add.length ? [...add, ...log].slice(0, c.max) : log;
+}
+function nightDue(e, now2, c = NIGHT_LOG) {
+  for (const h of c.hours) {
+    if (String(h) in e.after) continue;
+    const late = now2 - e.at - h * H;
+    if (late < 0) return null;
+    return { hours: h, missed: late > h * H * 0.25 };
+  }
+  return null;
+}
+function nightScore(log, list, hours) {
+  const v = log.filter((e) => e.list === list).map((e) => e.after[String(hours)]).filter((x) => typeof x === "number");
+  if (v.length === 0) return null;
+  return { hours, checked: v.length, up: v.filter((x) => x > 1).length, halved: v.filter((x) => x < 0.5).length, average: v.reduce((a, b) => a + b, 0) / v.length };
 }
 
 // lib/overnight.ts
@@ -4398,18 +4455,16 @@ async function handle(msg) {
       if (MOCK_MODE) return { ok: false, error: "Top Picks needs live mode (MOCK_MODE=false)." };
       const radar = await getRadar(false);
       const { gems } = await loadGems();
-      const names = nameIndex([
-        ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
-        ...[...await loadSeen()].map(([mint, s]) => ({ mint, symbol: s.s })),
-        ...[...(await loadNamesakes()).values()].flatMap((n) => n.coins)
-      ]);
+      const names = await knownNames();
       const picks = buildPicks(gems, radar.ok ? radar.rows : [], feedRows, void 0, void 0, names);
       const night = (await loadOvernight()).rows;
+      const log = await loadNightLog();
       void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
       return {
         ok: true,
         picks,
-        overnight: night.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
+        overnight: await shownOvernight(names),
+        nightScores: [8, 24].map((h) => nightScore(log, "overnight", h)).filter((x) => x !== null),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null
@@ -4434,6 +4489,13 @@ async function handle(msg) {
       return { ok: true, view: await live.snapshot() };
     case "CLOSE_POSITION":
       await live.closePosition(msg.address);
+      return { ok: true, view: await live.snapshot() };
+    case "ALARM":
+      if (msg.do === "test") await soundAlarm(true);
+      else {
+        if (msg.do === "off") await stopAlarm();
+        await live.setAlarm(msg.do === "on");
+      }
       return { ok: true, view: await live.snapshot() };
     case "GET_LH_ACCURACY": {
       const entries = await loadLhLedger();
@@ -4772,6 +4834,16 @@ async function sweepWatchlist() {
   }
 }
 var PASSING = /* @__PURE__ */ new Set(["CANDIDATE", "STRONG", "WATCH", "PROMISING"]);
+var ALARM_URL = ICON_URL.replace(/icons\/.*$/, "offscreen/alarm.html");
+async function stopAlarm() {
+  await chrome.offscreen.closeDocument().catch(() => void 0);
+}
+async function soundAlarm(test = false) {
+  await stopAlarm();
+  await chrome.offscreen.createDocument({ url: ALARM_URL + (test ? "#test" : ""), reasons: ["AUDIO_PLAYBACK"], justification: "Sounds an alarm when a coin the user holds crashes." }).catch((e) => console.warn("[CRYPTO-KING] alarm", e));
+}
+chrome.notifications.onClicked.addListener(() => void stopAlarm());
+chrome.notifications.onClosed.addListener((_id, byUser) => void (byUser && stopAlarm()));
 var live = createLive({
   async followed() {
     const watched = (await loadWatchlist()).map((w) => ({ address: w.address, symbol: w.symbol, source: "watch" }));
@@ -4794,8 +4866,10 @@ var live = createLive({
     return { passes, blocker: passes ? null : (rooted ? out.result.disqualifiers[0] : out.early.disqualifiers[0]) ?? null };
   },
   measure: measureNow,
-  notify(id, title, message) {
-    chrome.notifications.create(`ck-gem-${id}`, { type: "basic", iconUrl: ICON_URL, title, message, priority: 2 });
+  stayAwake: () => void chrome.runtime.getPlatformInfo(),
+  notify(id, title, message, loud) {
+    chrome.notifications.create(`ck-gem-${id}`, { type: "basic", iconUrl: ICON_URL, title, message, priority: 2, requireInteraction: loud });
+    if (loud) void soundAlarm();
   }
 });
 chrome.runtime.onConnect.addListener((port) => {
@@ -5001,6 +5075,17 @@ async function lookUpNamesakes(symbols) {
     namesakesBusy = false;
   }
 }
+async function knownNames() {
+  return nameIndex([
+    ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
+    ...[...await loadSeen()].map(([mint, s]) => ({ mint, symbol: s.s })),
+    ...[...(await loadNamesakes()).values()].flatMap((n) => n.coins)
+  ]);
+}
+async function shownOvernight(names) {
+  const ix = names ?? await knownNames();
+  return (await loadOvernight()).rows.filter((r) => othersNamed(ix, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows);
+}
 var OVERNIGHT_KEY = "ck:overnight";
 async function loadOvernight() {
   const v = (await chrome.storage.local.get(OVERNIGHT_KEY))[OVERNIGHT_KEY];
@@ -5021,6 +5106,27 @@ async function updateOvernight(found, now2) {
   }
   const store = { checked, rows: good.filter((r) => checked[r.m].locked).map((r) => r.row) };
   await chrome.storage.local.set({ [OVERNIGHT_KEY]: store });
+}
+var NIGHT_LOG_KEY = "ck:night-log";
+async function loadNightLog() {
+  const v = (await chrome.storage.local.get(NIGHT_LOG_KEY))[NIGHT_LOG_KEY];
+  return Array.isArray(v) ? v : [];
+}
+async function updateNightLog(shown, now2) {
+  let log = await loadNightLog();
+  const before2 = log;
+  log = noteListed(log, shown, "overnight", now2);
+  const due2 = log.map((e) => ({ e, d: nightDue(e, now2) })).filter((x) => x.d !== null);
+  const got = await measureNow([...new Set(due2.filter((x) => !x.d.missed).map((x) => x.e.address))].slice(0, 100));
+  let changed = log !== before2;
+  for (const { e, d } of due2) {
+    const m = got.get(e.address);
+    const v = d.missed ? null : m?.dead ? 0 : m?.mcap ? m.mcap / e.mcap : void 0;
+    if (v === void 0) continue;
+    e.after[String(d.hours)] = v;
+    changed = true;
+  }
+  if (changed) await chrome.storage.local.set({ [NIGHT_LOG_KEY]: log });
 }
 async function doRadarSweep() {
   if (!LONG_HOLD.enabled || MOCK_MODE) return;
@@ -5116,6 +5222,7 @@ async function doRadarSweep() {
     });
   });
   await updateOvernight(steady, now2);
+  await updateNightLog(await shownOvernight(), now2);
   for (const { mint, out } of autoTrack) await enlistGem(mint, out, "auto");
   for (const r of toNotify) {
     const sym = r.symbol ?? `${r.address.slice(0, 4)}\u2026${r.address.slice(-4)}`;

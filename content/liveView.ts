@@ -26,6 +26,7 @@ export const LIVE_STYLES = `
   .lv-why { font-size: 11px; color: #cfd3dc; margin-top: 4px; line-height: 1.4; }
   .lv-facts { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; font-size: 10.5px; color: #9aa1af; font-variant-numeric: tabular-nums; }
   .lv-pos { margin-top: 4px; font-size: 11.5px; }
+  .lv-alarm { font-size: 11px; color: #9aa1af; margin: 2px 0 6px; } .lv-alarm button { color: #7aa2ff; font-size: 11px; padding: 1px 7px; border: 1px solid #2c303a; border-radius: 6px; margin-left: 5px; }
   .lv-bottom { display: flex; align-items: flex-end; gap: 8px; }
   .lv-btns { display: flex; gap: 5px; margin-left: auto; flex: none; }
   .lv-btns button, .lv-form button { color: #cfd3dc; font-size: 10.5px; border: 1px solid #333a48; border-radius: 6px; padding: 2px 8px; }
@@ -139,6 +140,13 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
       list.innerHTML = `<div class="scan-empty">No coins followed yet. Open any coin and press "👁 Watch" or "💼 I bought this", or wait: coins that survive 12 hours and pass are added by themselves.</div>`;
     } else list.querySelector('.scan-empty')?.remove();
 
+    const al = root.querySelector<HTMLElement>('.lv-alarm')!;
+    if (al.dataset.on !== String(v.alarm)) {
+      al.dataset.on = String(v.alarm);
+      al.innerHTML = `${v.alarm ? '🔔 Loud alarm is <b>on</b> for coins you marked "I bought"' : '🔕 Loud alarm is <b>off</b>: pop-ups only'} <button data-do="${v.alarm ? 'off' : 'on'}">${v.alarm ? 'Turn off' : 'Turn on'}</button><button data-do="test">Test sound</button>`;
+      al.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => chrome.runtime.sendMessage({ type: 'ALARM', do: b.dataset.do as 'on' | 'off' | 'test' }, () => void chrome.runtime.lastError)));
+    }
+
     const rows = new Map([...list.querySelectorAll<HTMLElement>('.lv-row')].map((r) => [r.dataset.a!, r]));
     const busy = list.querySelector('.lv-form') !== null; // don't move rows under someone's typing
     v.coins.forEach((c, i) => {
@@ -240,8 +248,9 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
 export const LIVE_PANE_HTML = `
   <div class="scan-section">
     <div class="scan-head"><span class="live-dot"></span><span class="t">⚡ Your coins, live</span></div>
-    <div class="grade-legend">Price is checked <b>every second</b>, holders, buyers and the dev's coins about every 5 seconds. Labels say <b>what happened</b>, not what comes next. There are no "buy now" labels: we tested them and they were no better than chance.</div>
+    <div class="grade-legend">Price is checked <b>every second</b> (every two with this closed, for coins you hold), holders, buyers and the dev's coins about every 5 seconds. Labels say <b>what happened</b>, not what comes next. There are no "buy now" labels: we tested them and they were no better than chance.</div>
     <div class="lv-status">Connecting…</div>
+    <div class="lv-alarm"></div>
     <div class="lv-list"></div>
   </div>
   <div class="scan-section">

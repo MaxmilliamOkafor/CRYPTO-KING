@@ -42,7 +42,7 @@ export interface LiveEvent {
 }
 
 /** What may interrupt the user. Holders leaving is weaker evidence: board only. */
-export const popsUp = (rule: string): boolean => /^(drained|dev-sold|liquidity|stop|trail|profit-)/.test(rule);
+export const popsUp = (rule: string): boolean => /^(drained|crash|dev-sold|liquidity|stop|trail|profit-)/.test(rule);
 
 export interface LiveCall {
   kind: CallKind;
@@ -117,6 +117,11 @@ export function judge(series: LiveTick[], ctx: SignalContext, c = SIGNALS): Live
   if (mcap === null && events.length === 0) return wait('No live price right now.');
 
   const recent = (ms: number) => priced.filter((x) => end - x.t <= ms);
+  // A fact, told fast. Whether it falls further is not known (README).
+  const top = recent(c.crashWindowMs).reduce<(LiveTick & { mcap: number }) | null>((a, x) => (a === null || x.mcap > a.mcap ? x : a), null);
+  if (top && mcap !== null && mcap <= top.mcap * (1 - c.crashPct / 100)) {
+    out('WARN', 'crash', `Crashing: down ${Math.round(-pct(mcap, top.mcap))}% in ${Math.max(1, Math.round((end - top.t) / 1000))} seconds.`);
+  }
   const devNow = latest(series, 'devPct', c.staleMs);
   const devMax = Math.max(...series.map((x) => x.devPct ?? 0));
   if (devNow !== null && devMax - devNow >= c.devSoldPoints && devNow <= devMax * (1 - c.devSoldShare)) {

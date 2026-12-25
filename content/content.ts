@@ -26,6 +26,7 @@ import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { checkLocks, summarizeLocks } from '../lib/locks.ts';
 import { fullyLocked } from '../lib/picks.ts';
 import type { OvernightRow } from '../lib/overnight.ts';
+import type { NightScore } from '../lib/nightLog.ts';
 import { SETTLE_HOURS, TOO_NEW_META, type Youth } from '../lib/youth.ts';
 import { computeKingGrade, gradeBlurb, gradeColors, gradeLabel } from '../lib/kingGrade.ts';
 import { assessEarlyGem, EARLY_VERDICT_META, GEM_STAGE_META } from '../lib/earlyGem.ts';
@@ -421,6 +422,7 @@ const STYLES = `
   .safe-toggle input { accent-color: #2f6df6; }
   .age { color: #6b7280; font-size: 10px; font-weight: 500; }
   .live-controls { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; flex-wrap: wrap; }
+  .night-rec { font-size: 11px; line-height: 1.5; color: #b9c4e6; background: #171d2e; border: 1px solid #26345a; border-radius: 7px; padding: 5px 8px; margin: 4px 0; }
   .sort-toggle { color: #7aa2ff; font-size: 10.5px; padding: 1px 6px; border: 1px solid #2c303a; border-radius: 6px; }
   .sort-toggle:hover { border-color: #7aa2ff; }
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
@@ -1181,8 +1183,14 @@ function setTabCount(name: string, n: number): void {
 }
 
 /** 🏆 Top Picks — tracked gems + radar + strong launches, merged, best first. */
-function overnightHtml(rows: OvernightRow[]): string {
-  const head = `<div class="divider">🌙 Steadiest overnight${rows.length ? ` (${rows.length})` : ''}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. Of 72 coins this old and deep, none halved in about 20 hours, but on average they came back at 0.99×: they held, they didn't grow. Nothing here can sell for you while you sleep, so set a stop-loss where you trade.</div>`;
+/** The list's own record, from what it really listed. */
+function nightRecordHtml(scores: NightScore[]): string {
+  if (scores.length === 0) return '<div class="night-rec">📓 This list marks itself: each coin is looked up again 8 and 24 hours after it was listed. No results yet.</div>';
+  return `<div class="night-rec">📓 <b>How this list has really done</b>${scores.map((s) => `<br>After ${s.hours}h: ${s.checked} checked · <b>${s.up}</b> up · ${s.halved} halved · average <b>${s.average.toFixed(2)}×</b>`).join('')}${scores[0].checked < 30 ? '<br>Too few to judge yet (30+ needed).' : ''}</div>`;
+}
+
+function overnightHtml(rows: OvernightRow[], scores: NightScore[]): string {
+  const head = `<div class="divider">🌙 Steadiest overnight${rows.length ? ` (${rows.length})` : ''}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. Of 72 coins this old and deep, none halved in about 20 hours, but on average they came back at 0.99×: they held, they didn't grow. Nothing here can sell for you while you sleep, so set a stop-loss where you trade.</div>${nightRecordHtml(scores)}`;
   if (rows.length === 0) return head + '<div class="scan-empty">None confirmed yet. Three are fully checked each minute.</div>';
   return head + rows
     .map((r) => {
@@ -1213,7 +1221,7 @@ function refreshPicksBox(): void {
     status.textContent =
       `👀 ${res.watching.toLocaleString('en-US')} young coins + ${res.scannedLaunches} launches watched · ` +
       `🏆 ${res.picks.length} pass right now (${deep} fully checked)`;
-    const night = overnightHtml(res.overnight);
+    const night = overnightHtml(res.overnight, res.nightScores);
     if (res.picks.length === 0) {
       box.innerHTML = night + `<div class="scan-empty">Nothing passes right now. That's normal — about 95% of coins don't. Scanning continues every minute, even with this panel closed; picks appear here (and as desktop alerts) the moment one passes.</div>`;
       wireRowHandlers(box);

@@ -7,7 +7,8 @@
     "storage",
     "tabs",
     "notifications",
-    "alarms"
+    "alarms",
+    "offscreen"
   ],
   "host_permissions": [
     "https://api.dexscreener.com/*",

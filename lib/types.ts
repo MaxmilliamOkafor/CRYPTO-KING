@@ -574,6 +574,8 @@ export interface LiveView {
   alerts: import('./alertLog.ts').AlertEntry[];
   score: import('./alertLog.ts').AlertScore[];
   closed: ClosedPosition[];
+  /** Loud alarm on? */
+  alarm: boolean;
 }
 export type LiveViewResponse = { ok: true; view: LiveView } | { ok: false; error: string };
 
@@ -587,7 +589,7 @@ export interface HealthRow {
   note: string | null;
 }
 export type PicksResponse =
-  | { ok: true; picks: import('./picks.ts').PickRow[]; overnight: import('./overnight.ts').OvernightRow[]; watching: number; scannedLaunches: number; sweptAt: number | null }
+  | { ok: true; picks: import('./picks.ts').PickRow[]; overnight: import('./overnight.ts').OvernightRow[]; nightScores: import('./nightLog.ts').NightScore[]; watching: number; scannedLaunches: number; sweptAt: number | null }
   | { ok: false; error: string };
 export type HealthResponse = { ok: true; sources: HealthRow[] } | { ok: false; error: string };
 
@@ -637,7 +639,9 @@ export type BgRequest =
   | { type: 'GET_LIVE' }
   /** "I bought this": what the user paid, typed in by hand. */
   | { type: 'SET_POSITION'; address: string; symbol: string | null; entryMcap: number; amountUsd: number | null }
-  | { type: 'CLOSE_POSITION'; address: string };
+  | { type: 'CLOSE_POSITION'; address: string }
+  /** Loud alarm for coins the user holds: on, off, or let me hear it. */
+  | { type: 'ALARM'; do: 'on' | 'off' | 'test' };
 
 export type AnalyzeResponse =
   | { ok: true; analysis: TokenAnalysis; risk: RiskResult; quality: QualityResult; mock: boolean }

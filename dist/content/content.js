@@ -291,6 +291,8 @@ var LIVE = {
   maxCoins: 30,
   /** Price: one request a second covers every coin (its limit is 300 a minute). */
   priceEveryMs: 1e3,
+  /** The same with the panel closed, while the user holds a coin. */
+  guardEveryMs: 2e3,
   /** Holders, buyers and the dev's balance, all coins in one request. Shares
    *  Jupiter's ~60 a minute with the scanner, so it can't run every second. */
   detailEveryMs: 5e3,
@@ -306,6 +308,8 @@ var LIVE = {
   alertQuietMs: 20 * 6e4,
   /** …and must hold this long before it fires, so one odd tick can't. */
   alertConfirmMs: 6e3,
+  /** A crash is told sooner: seconds matter, and a wild single price is already filtered. */
+  crashConfirmMs: 1500,
   logMax: 400,
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
@@ -329,6 +333,9 @@ var SIGNALS = {
   trailFromMultiple: 1.8,
   trailPct: 40,
   fastDropPct: 20,
+  /** 💥 This far below the highest price of the last minute or so. */
+  crashPct: 25,
+  crashWindowMs: 75e3,
   minTrades: 20,
   sellHeavy: 1.5,
   profitMultiple: 2,
@@ -1430,6 +1437,7 @@ var LIVE_STYLES = `
   .lv-why { font-size: 11px; color: #cfd3dc; margin-top: 4px; line-height: 1.4; }
   .lv-facts { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 3px; font-size: 10.5px; color: #9aa1af; font-variant-numeric: tabular-nums; }
   .lv-pos { margin-top: 4px; font-size: 11.5px; }
+  .lv-alarm { font-size: 11px; color: #9aa1af; margin: 2px 0 6px; } .lv-alarm button { color: #7aa2ff; font-size: 11px; padding: 1px 7px; border: 1px solid #2c303a; border-radius: 6px; margin-left: 5px; }
   .lv-bottom { display: flex; align-items: flex-end; gap: 8px; }
   .lv-btns { display: flex; gap: 5px; margin-left: auto; flex: none; }
   .lv-btns button, .lv-form button { color: #cfd3dc; font-size: 10.5px; border: 1px solid #333a48; border-radius: 6px; padding: 2px 8px; }
@@ -1522,6 +1530,12 @@ function createLivePane(getRoot, open) {
     if (!v.coins.length) {
       list.innerHTML = `<div class="scan-empty">No coins followed yet. Open any coin and press "\u{1F441} Watch" or "\u{1F4BC} I bought this", or wait: coins that survive 12 hours and pass are added by themselves.</div>`;
     } else list.querySelector(".scan-empty")?.remove();
+    const al = root.querySelector(".lv-alarm");
+    if (al.dataset.on !== String(v.alarm)) {
+      al.dataset.on = String(v.alarm);
+      al.innerHTML = `${v.alarm ? '\u{1F514} Loud alarm is <b>on</b> for coins you marked "I bought"' : "\u{1F515} Loud alarm is <b>off</b>: pop-ups only"} <button data-do="${v.alarm ? "off" : "on"}">${v.alarm ? "Turn off" : "Turn on"}</button><button data-do="test">Test sound</button>`;
+      al.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => chrome.runtime.sendMessage({ type: "ALARM", do: b.dataset.do }, () => void chrome.runtime.lastError)));
+    }
     const rows = new Map([...list.querySelectorAll(".lv-row")].map((r) => [r.dataset.a, r]));
     const busy = list.querySelector(".lv-form") !== null;
     v.coins.forEach((c, i) => {
@@ -1613,8 +1627,9 @@ function createLivePane(getRoot, open) {
 var LIVE_PANE_HTML = `
   <div class="scan-section">
     <div class="scan-head"><span class="live-dot"></span><span class="t">\u26A1 Your coins, live</span></div>
-    <div class="grade-legend">Price is checked <b>every second</b>, holders, buyers and the dev's coins about every 5 seconds. Labels say <b>what happened</b>, not what comes next. There are no "buy now" labels: we tested them and they were no better than chance.</div>
+    <div class="grade-legend">Price is checked <b>every second</b> (every two with this closed, for coins you hold), holders, buyers and the dev's coins about every 5 seconds. Labels say <b>what happened</b>, not what comes next. There are no "buy now" labels: we tested them and they were no better than chance.</div>
     <div class="lv-status">Connecting\u2026</div>
+    <div class="lv-alarm"></div>
     <div class="lv-list"></div>
   </div>
   <div class="scan-section">
@@ -1928,6 +1943,7 @@ var STYLES = `
   .safe-toggle input { accent-color: #2f6df6; }
   .age { color: #6b7280; font-size: 10px; font-weight: 500; }
   .live-controls { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px; flex-wrap: wrap; }
+  .night-rec { font-size: 11px; line-height: 1.5; color: #b9c4e6; background: #171d2e; border: 1px solid #26345a; border-radius: 7px; padding: 5px 8px; margin: 4px 0; }
   .sort-toggle { color: #7aa2ff; font-size: 10.5px; padding: 1px 6px; border: 1px solid #2c303a; border-radius: 6px; }
   .sort-toggle:hover { border-color: #7aa2ff; }
   .mcap { color: #b8c0cf; font-size: 10px; font-weight: 600; }
@@ -2511,8 +2527,12 @@ function setTabCount(name, n) {
   const el = shadow?.querySelector(`.tab-n[data-n="${name}"]`);
   if (el) el.textContent = n > 0 ? String(n) : "";
 }
-function overnightHtml(rows) {
-  const head = `<div class="divider">\u{1F319} Steadiest overnight${rows.length ? ` (${rows.length})` : ""}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. Of 72 coins this old and deep, none halved in about 20 hours, but on average they came back at 0.99\xD7: they held, they didn't grow. Nothing here can sell for you while you sleep, so set a stop-loss where you trade.</div>`;
+function nightRecordHtml(scores) {
+  if (scores.length === 0) return '<div class="night-rec">\u{1F4D3} This list marks itself: each coin is looked up again 8 and 24 hours after it was listed. No results yet.</div>';
+  return `<div class="night-rec">\u{1F4D3} <b>How this list has really done</b>${scores.map((s) => `<br>After ${s.hours}h: ${s.checked} checked \xB7 <b>${s.up}</b> up \xB7 ${s.halved} halved \xB7 average <b>${s.average.toFixed(2)}\xD7</b>`).join("")}${scores[0].checked < 30 ? "<br>Too few to judge yet (30+ needed)." : ""}</div>`;
+}
+function overnightHtml(rows, scores) {
+  const head = `<div class="divider">\u{1F319} Steadiest overnight${rows.length ? ` (${rows.length})` : ""}: 7+ days old, $40k+ pool, every lock confirmed, no recycled name. Of 72 coins this old and deep, none halved in about 20 hours, but on average they came back at 0.99\xD7: they held, they didn't grow. Nothing here can sell for you while you sleep, so set a stop-loss where you trade.</div>${nightRecordHtml(scores)}`;
   if (rows.length === 0) return head + '<div class="scan-empty">None confirmed yet. Three are fully checked each minute.</div>';
   return head + rows.map((r) => {
     const c = r.change24hPct;
@@ -2538,7 +2558,7 @@ function refreshPicksBox() {
     setTabCount("picks", res.picks.length);
     const deep = res.picks.filter((p) => p.deepChecked).length;
     status.textContent = `\u{1F440} ${res.watching.toLocaleString("en-US")} young coins + ${res.scannedLaunches} launches watched \xB7 \u{1F3C6} ${res.picks.length} pass right now (${deep} fully checked)`;
-    const night = overnightHtml(res.overnight);
+    const night = overnightHtml(res.overnight, res.nightScores);
     if (res.picks.length === 0) {
       box.innerHTML = night + `<div class="scan-empty">Nothing passes right now. That's normal \u2014 about 95% of coins don't. Scanning continues every minute, even with this panel closed; picks appear here (and as desktop alerts) the moment one passes.</div>`;
       wireRowHandlers(box);

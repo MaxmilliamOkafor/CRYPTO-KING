@@ -371,7 +371,27 @@ await page.waitForTimeout(1500);
 const idle0 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
 await page.waitForTimeout(3000);
 const idle1 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
+// Panel closed, coin held, price collapses: how long until the alert?
+await sw.evaluate(() => { globalThis.__notes = []; const real = chrome.notifications.create.bind(chrome.notifications); chrome.notifications.create = (id, o, cb) => { globalThis.__notes.push(id); return real(id, o, cb); }; });
+const tCrash = Date.now();
+await sw.evaluate(() => { globalThis.__sc.g2 = 500_000; });
+let crash = null;
+for (let i = 0; i < 60 && !crash; i++) {
+  await pop.waitForTimeout(250);
+  crash = await pop.evaluate(() => chrome.storage.local.get('ck:alert-log').then((d) => (d['ck:alert-log'] ?? []).find((x) => x.rule === 'crash') ?? null));
+}
+const crashLag = Date.now() - tCrash;
+await pop.waitForTimeout(400); // the log is written first, the pop-up right after
+const crashNote = await sw.evaluate(() => globalThis.__notes);
+const alarmOn = await sw.evaluate(() => chrome.offscreen.hasDocument());
+await pop.evaluate(() => chrome.runtime.sendMessage({ type: 'ALARM', do: 'off' }));
+const alarmOff = await sw.evaluate(() => chrome.offscreen.hasDocument());
 const sold = await pop.evaluate((a) => chrome.runtime.sendMessage({ type: 'CLOSE_POSITION', address: a }), G2);
+await pop.waitForTimeout(2500);
+const after0 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length);
+await pop.waitForTimeout(5000);
+const afterSold = (await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length)) - after0;
+console.log('\n=== 💥 CRASH, PANEL CLOSED ===', `alert after ${crashLag}ms: ${crash?.title}`, crashNote, `alarm ${alarmOn} → ${alarmOff}`, `· ${afterSold} checks in 5 s once sold`);
 console.log('\n=== ⚡ LIVE BOARD ===', `price change shown after ${lag}ms · ${dexRate.toFixed(2)} price checks a second · ${idle1 - idle0} while on another tab`);
 console.log('  ' + (live3.match(/Your coins, live[\s\S]{0,900}/) ?? ['(missing)'])[0].replace(/\s*\|\s*/g, ' | '));
 
@@ -426,8 +446,12 @@ check(/713\.0k/.test(live1) && lag > 5 && lag < 4000, 'a price change reaches th
 check(dexRate > 0.7 && dexRate < 1.4, `prices are checked about once a second (${dexRate.toFixed(2)}/s)`);
 check(/PROFIT TARGET/.test(live2) && /Selling 49% would return/.test(live2), 'doubling your money shows the profit target');
 check(/HEADS UP/.test(live3) && /The dev is selling: down from 4\.0% to 0\.5%/.test(live3), 'the dev selling is reported, ahead of the profit target');
-check(idle1 === idle0, 'the live feed stops when nobody is looking');
-check(sold.ok && sold.view.closed[0]?.symbol === 'GEM2' && sold.view.closed[0].exitMcap === 820_000, 'a finished position is kept with its result');
+check(idle1 > idle0, 'a coin you hold stays watched with the board closed');
+check(afterSold === 0, `…and the watching stops once it is sold (${afterSold})`);
+check(crash && crashLag < 8000, `a crash is told within seconds with the board closed (${crashLag}ms)`);
+check(crashNote.some((x) => x.includes(`${G2}-crash`)), 'the crash pops up as a desktop alert');
+check(alarmOn && !alarmOff, `a crash in a coin you hold sounds the alarm, and turning it off stops it (${alarmOn}, ${alarmOff})`);
+check(sold.ok && sold.view.closed[0]?.symbol === 'GEM2' && sold.view.closed[0].exitMcap === 500_000, 'a finished position is kept with its result');
 const syms = radar.ok ? radar.rows.map((r) => r.symbol) : [];
 check(!syms.includes('STONK'), 'radar EXCLUDES the 54-day, $167M coin that already ran (the screenshot complaint)');
 check(!syms.includes('WASH'), 'radar screens out the bot-traded coin');

@@ -717,8 +717,8 @@ async function rpcCall(rpcUrl, method, params) {
   const urls = Array.isArray(rpcUrl) ? rpcUrl : [rpcUrl];
   const body = JSON.stringify({ jsonrpc: "2.0", id: "crypto-king", method, params });
   for (const url of urls) {
-    const key2 = `${hostOf(url)} ${method}`;
-    const blockedUntil = methodBlock.get(key2);
+    const key = `${hostOf(url)} ${method}`;
+    const blockedUntil = methodBlock.get(key);
     if (blockedUntil !== void 0 && Date.now() < blockedUntil) continue;
     const json = await fetchJson(url, {
       method: "POST",
@@ -726,15 +726,15 @@ async function rpcCall(rpcUrl, method, params) {
       body
     });
     const ok = Boolean(json && typeof json === "object" && "result" in json);
-    recordKey(key2, ok);
+    recordKey(key, ok);
     if (ok) {
-      methodFails.delete(key2);
-      methodBlock.delete(key2);
+      methodFails.delete(key);
+      methodBlock.delete(key);
       return json.result ?? null;
     }
-    const fails = (methodFails.get(key2) ?? 0) + 1;
-    methodFails.set(key2, fails);
-    if (fails >= METHOD_FAILS_BEFORE_BLOCK) methodBlock.set(key2, Date.now() + METHOD_BLOCK_MS);
+    const fails = (methodFails.get(key) ?? 0) + 1;
+    methodFails.set(key, fails);
+    if (fails >= METHOD_FAILS_BEFORE_BLOCK) methodBlock.set(key, Date.now() + METHOD_BLOCK_MS);
   }
   return null;
 }
@@ -743,11 +743,11 @@ var methodBlock = /* @__PURE__ */ new Map();
 var METHOD_FAILS_BEFORE_BLOCK = 3;
 var METHOD_BLOCK_MS = 5 * 6e4;
 var health = /* @__PURE__ */ new Map();
-function recordKey(key2, ok, status = null) {
-  let h = health.get(key2);
+function recordKey(key, ok, status = null) {
+  let h = health.get(key);
   if (!h) {
-    h = { key: key2, ok: 0, fail: 0, lastOkAt: null, lastFailAt: null, lastStatus: null, recent: [], blocked: false };
-    health.set(key2, h);
+    h = { key, ok: 0, fail: 0, lastOkAt: null, lastFailAt: null, lastStatus: null, recent: [], blocked: false };
+    health.set(key, h);
   }
   if (ok) {
     h.ok++;
@@ -775,9 +775,9 @@ function pick(obj, paths) {
   for (const path of paths) {
     let cur = obj;
     let ok = true;
-    for (const key2 of path.split(".")) {
-      if (cur !== null && typeof cur === "object" && key2 in cur) {
-        cur = cur[key2];
+    for (const key of path.split(".")) {
+      if (cur !== null && typeof cur === "object" && key in cur) {
+        cur = cur[key];
       } else {
         ok = false;
         break;
@@ -995,6 +995,27 @@ function parseSellQuote(json, sizeUsd) {
   return { priceImpactPct: Math.min(100, Math.round(frac * 1e3) / 10), sizeUsd };
 }
 
+// lib/names.ts
+var nameKey = (s) => (s ?? "").trim().replace(/^\$/, "").toUpperCase();
+function isNamesake(j, now2) {
+  return j.createdMs !== null && now2 - j.createdMs <= 7 * 864e5 && (j.holderCount ?? 0) >= 100;
+}
+function nameIndex(coins) {
+  const out = /* @__PURE__ */ new Map();
+  for (const c of coins) {
+    const k = nameKey(c.symbol);
+    if (!k) continue;
+    const set = out.get(k);
+    if (set) set.add(c.mint);
+    else out.set(k, /* @__PURE__ */ new Set([c.mint]));
+  }
+  return out;
+}
+function othersNamed(index, mint, symbol) {
+  const set = index.get(nameKey(symbol));
+  return set ? set.size - (set.has(mint) ? 1 : 0) : 0;
+}
+
 // lib/jupiterTokens.ts
 var BASE58_RE2 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 var TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
@@ -1157,8 +1178,8 @@ async function fetchSameName(symbol) {
   return Array.isArray(list) ? sameName(remember(list), symbol) : null;
 }
 function sameName(list, symbol) {
-  const want = symbol.trim().toUpperCase();
-  return list.filter((t) => t.symbol?.trim().toUpperCase() === want).sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0));
+  const want = nameKey(symbol);
+  return list.filter((t) => nameKey(t.symbol) === want).sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0));
 }
 
 // lib/liveSeries.ts
@@ -2030,8 +2051,8 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     ["momentum", "Real momentum", mo],
     ["conviction", "Holder conviction", cv]
   ];
-  const pillars = parts.map(([key2, label, p]) => ({
-    key: key2,
+  const pillars = parts.map(([key, label, p]) => ({
+    key,
     label,
     score: Math.min(p.max, Math.max(0, p.score)),
     max: p.max,
@@ -2167,24 +2188,6 @@ function summarizeHealth(raw) {
     row("pools", "Pools", host("api.dexscreener.com")?.recent ?? []),
     row("history", "History", host("api.geckoterminal.com")?.recent ?? [])
   ];
-}
-
-// lib/names.ts
-var key = (s) => (s ?? "").trim().replace(/^\$/, "").toUpperCase();
-function nameIndex(coins) {
-  const out = /* @__PURE__ */ new Map();
-  for (const c of coins) {
-    const k = key(c.symbol);
-    if (!k) continue;
-    const set = out.get(k);
-    if (set) set.add(c.mint);
-    else out.set(k, /* @__PURE__ */ new Set([c.mint]));
-  }
-  return out;
-}
-function othersNamed(index, mint, symbol) {
-  const set = index.get(key(symbol));
-  return set ? set.size - (set.has(mint) ? 1 : 0) : 0;
 }
 
 // lib/picks.ts
@@ -2557,8 +2560,8 @@ function assessLongHold(a, risk, x, t = LONG_HOLD) {
     ["demand", "Organic demand", dm],
     ["resilience", "Price resilience", rs]
   ];
-  const pillars = parts.map(([key2, label, p]) => ({
-    key: key2,
+  const pillars = parts.map(([key, label, p]) => ({
+    key,
     label,
     score: Math.min(p.max, Math.max(0, p.score)),
     max: p.max,
@@ -4396,13 +4399,17 @@ async function handle(msg) {
       const radar = await getRadar(false);
       const { gems } = await loadGems();
       const names = nameIndex([
-        ...[...(await loadNursery()).values()].map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
-        ...[...await loadSeen()].map(([mint, s]) => ({ mint, symbol: s.s }))
+        ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
+        ...[...await loadSeen()].map(([mint, s]) => ({ mint, symbol: s.s })),
+        ...[...(await loadNamesakes()).values()].flatMap((n) => n.coins)
       ]);
+      const picks = buildPicks(gems, radar.ok ? radar.rows : [], feedRows, void 0, void 0, names);
+      const night = (await loadOvernight()).rows;
+      void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
       return {
         ok: true,
-        picks: buildPicks(gems, radar.ok ? radar.rows : [], feedRows, void 0, void 0, names),
-        overnight: (await loadOvernight()).rows.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
+        picks,
+        overnight: night.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null
@@ -4597,9 +4604,9 @@ async function analyzeToken(address, force, rawGmgn, lite = false) {
   const liteKey = `${address}:lite`;
   const pending = inFlight.get(address) ?? (lite ? inFlight.get(liteKey) : void 0);
   if (pending) return pending;
-  const key2 = lite ? liteKey : address;
-  const job = doAnalyze(address, rawGmgn, lite, force).finally(() => inFlight.delete(key2));
-  inFlight.set(key2, job);
+  const key = lite ? liteKey : address;
+  const job = doAnalyze(address, rawGmgn, lite, force).finally(() => inFlight.delete(key));
+  inFlight.set(key, job);
   return job;
 }
 async function doAnalyze(address, rawGmgn, lite = false, force = false) {
@@ -4654,11 +4661,11 @@ function jupBatched(mint) {
   });
 }
 var locks = /* @__PURE__ */ new Map();
-function withLock(key2, fn) {
-  const prev = locks.get(key2) ?? Promise.resolve();
+function withLock(key, fn) {
+  const prev = locks.get(key) ?? Promise.resolve();
   const run = prev.then(fn, fn);
   locks.set(
-    key2,
+    key,
     run.catch(() => void 0)
   );
   return run;
@@ -4967,6 +4974,33 @@ var RADAR_LISTS = [
   "toptraded/6h",
   "toptraded/24h"
 ];
+var NAMESAKES_KEY = "ck:namesakes";
+var NAMESAKE_TTL_MS = 36e5;
+var namesakes = null;
+var namesakesBusy = false;
+async function loadNamesakes() {
+  if (namesakes) return namesakes;
+  const v = (await chrome.storage.session.get(NAMESAKES_KEY))[NAMESAKES_KEY];
+  return namesakes ??= new Map(Object.entries(v ?? {}));
+}
+async function lookUpNamesakes(symbols) {
+  if (namesakesBusy) return;
+  namesakesBusy = true;
+  try {
+    const known2 = await loadNamesakes();
+    const now2 = Date.now();
+    for (const [k, v] of known2) if (now2 - v.at > NAMESAKE_TTL_MS * 2) known2.delete(k);
+    const due2 = [...new Set(symbols.map(nameKey).filter(Boolean))].filter((k) => now2 - (known2.get(k)?.at ?? 0) > NAMESAKE_TTL_MS).slice(0, 4);
+    for (const k of due2) {
+      const found = await fetchSameName(k);
+      if (found === null) break;
+      known2.set(k, { at: now2, coins: found.filter((j) => isNamesake(j, now2)).map((j) => ({ mint: j.mint, symbol: j.symbol })) });
+    }
+    if (due2.length > 0) await chrome.storage.session.set({ [NAMESAKES_KEY]: Object.fromEntries(known2) });
+  } finally {
+    namesakesBusy = false;
+  }
+}
 var OVERNIGHT_KEY = "ck:overnight";
 async function loadOvernight() {
   const v = (await chrome.storage.local.get(OVERNIGHT_KEY))[OVERNIGHT_KEY];

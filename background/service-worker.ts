@@ -56,7 +56,7 @@ import {
 } from '../lib/dexscreenerClient.ts';
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
 import { fetchSellQuote } from '../lib/jupiterClient.ts';
-import { nameIndex, othersNamed } from '../lib/names.ts';
+import { isNamesake, nameIndex, nameKey, othersNamed, type Named } from '../lib/names.ts';
 import { OVERNIGHT, overnightRow, type OvernightRow } from '../lib/overnight.ts';
 import { checkLocks, summarizeLocks } from '../lib/locks.ts';
 import { settled, SETTLE_HOURS } from '../lib/youth.ts';
@@ -252,13 +252,17 @@ async function handle(
       const radar = await getRadar(false);
       const { gems } = await loadGems();
       const names = nameIndex([
-        ...[...(await loadNursery()).values()].map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
+        ...[...(await loadNursery()).values()].filter((c) => isNamesake(c.j, Date.now())).map((c) => ({ mint: c.mint, symbol: c.j.symbol })),
         ...[...(await loadSeen())].map(([mint, s]) => ({ mint, symbol: s.s })),
+        ...[...(await loadNamesakes()).values()].flatMap((n) => n.coins),
       ]);
+      const picks = buildPicks(gems, radar.ok ? radar.rows : [], feedRows, undefined, undefined, names);
+      const night = (await loadOvernight()).rows;
+      void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
       return {
         ok: true,
-        picks: buildPicks(gems, radar.ok ? radar.rows : [], feedRows, undefined, undefined, names),
-        overnight: (await loadOvernight()).rows.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
+        picks,
+        overnight: night.filter((r) => othersNamed(names, r.address, r.symbol) === 0).slice(0, OVERNIGHT.maxRows),
         watching: radar.ok ? radar.watching : 0,
         scannedLaunches: nursery?.size ?? 0,
         sweptAt: radar.ok ? radar.sweptAt : null,
@@ -1025,6 +1029,40 @@ const RADAR_LISTS = [
  *  3. deep-check the best few not checked recently;
  *  4. rank: deep-passed first (best score), then quick-screened by rank.
  */
+/* 👥 Other recent coins with a pick's name. What we have seen ourselves is not
+   enough: a freshly started extension has seen almost nothing. */
+const NAMESAKES_KEY = 'ck:namesakes';
+const NAMESAKE_TTL_MS = 3_600_000;
+type Namesakes = Map<string, { at: number; coins: Named[] }>;
+let namesakes: Namesakes | null = null;
+let namesakesBusy = false;
+
+async function loadNamesakes(): Promise<Namesakes> {
+  if (namesakes) return namesakes;
+  const v = (await chrome.storage.session.get(NAMESAKES_KEY))[NAMESAKES_KEY] as Record<string, { at: number; coins: Named[] }> | undefined;
+  return (namesakes ??= new Map(Object.entries(v ?? {})));
+}
+
+/** A few names per call, one after another; each is good for an hour. */
+async function lookUpNamesakes(symbols: Array<string | null>): Promise<void> {
+  if (namesakesBusy) return;
+  namesakesBusy = true;
+  try {
+    const known = await loadNamesakes();
+    const now = Date.now();
+    for (const [k, v] of known) if (now - v.at > NAMESAKE_TTL_MS * 2) known.delete(k);
+    const due = [...new Set(symbols.map(nameKey).filter(Boolean))].filter((k) => now - (known.get(k)?.at ?? 0) > NAMESAKE_TTL_MS).slice(0, 4);
+    for (const k of due) {
+      const found = await fetchSameName(k);
+      if (found === null) break; // refused or offline: try again on the next refresh
+      known.set(k, { at: now, coins: found.filter((j) => isNamesake(j, now)).map((j) => ({ mint: j.mint, symbol: j.symbol })) });
+    }
+    if (due.length > 0) await chrome.storage.session.set({ [NAMESAKES_KEY]: Object.fromEntries(known) });
+  } finally {
+    namesakesBusy = false;
+  }
+}
+
 /* 🌙 Older, deeper coins with every lock shut (lib/overnight.ts). */
 const OVERNIGHT_KEY = 'ck:overnight';
 interface OvernightStore {

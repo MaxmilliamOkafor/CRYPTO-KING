@@ -18,6 +18,7 @@
  * Parsing is defensive: missing or implausible → null ("unknown").
  */
 
+import { nameKey } from './names.ts';
 import { JUPITER, MOCK_MODE } from '../config.ts';
 import { asNumber, asString, fetchJson, pick } from './http.ts';
 
@@ -295,8 +296,8 @@ export async function fetchSameName(symbol: string): Promise<JupToken[] | null> 
 }
 
 export function sameName(list: JupToken[], symbol: string): JupToken[] {
-  const want = symbol.trim().toUpperCase();
-  return list.filter((t) => t.symbol?.trim().toUpperCase() === want).sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0));
+  const want = nameKey(symbol);
+  return list.filter((t) => nameKey(t.symbol) === want).sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0));
 }
 
 /** Test hook. */

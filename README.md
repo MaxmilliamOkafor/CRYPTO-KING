@@ -80,7 +80,7 @@ Rugs often reuse a name. Coins 12+ hours old, about 20 hours apart:
 | Looks like junk (digits, no vowels, very short) | 31 | 1 (3%) |
 | Looks normal | 276 | 14 (5%) |
 
-So recycled names go to the end of their section in Picks, carry a 👥 tag, and are kept off the overnight list. How a name *looks* made no difference, so it isn't judged. It's one day of data with few recycled names, so it doesn't change a score.
+A namesake counts if it is under 7 days old and has 100+ holders. So recycled names go to the end of their section in Picks, carry a 👥 tag, and are kept off the overnight list. How a name *looks* made no difference, so it isn't judged. It's one day of data with few recycled names, so it doesn't change a score.
 
 ## 🌙 The overnight list
 

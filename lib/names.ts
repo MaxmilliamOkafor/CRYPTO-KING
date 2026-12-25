@@ -18,13 +18,20 @@
 /** Minimal shape: anything with a mint and a symbol. */
 export type Named = { mint: string; symbol: string | null };
 
-const key = (s: string | null | undefined): string => (s ?? '').trim().replace(/^\$/, '').toUpperCase();
+/** One name however it is written: "$Kekius " and "KEKIUS". */
+export const nameKey = (s: string | null | undefined): string => (s ?? '').trim().replace(/^\$/, '').toUpperCase();
+
+/** Does this coin count as another user of the name? As in the sample: a recent
+ *  coin that people really hold. An empty copy of an old, known coin does not. */
+export function isNamesake(j: { createdMs: number | null; holderCount: number | null }, now: number): boolean {
+  return j.createdMs !== null && now - j.createdMs <= 7 * 86_400_000 && (j.holderCount ?? 0) >= 100;
+}
 
 /** symbol → the different coins seen using it. */
 export function nameIndex(coins: Iterable<Named>): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const c of coins) {
-    const k = key(c.symbol);
+    const k = nameKey(c.symbol);
     if (!k) continue;
     const set = out.get(k);
     if (set) set.add(c.mint);
@@ -35,6 +42,6 @@ export function nameIndex(coins: Iterable<Named>): Map<string, Set<string>> {
 
 /** How many OTHER coins use this coin's name. */
 export function othersNamed(index: Map<string, Set<string>>, mint: string, symbol: string | null): number {
-  const set = index.get(key(symbol));
+  const set = index.get(nameKey(symbol));
   return set ? set.size - (set.has(mint) ? 1 : 0) : 0;
 }

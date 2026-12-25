@@ -1143,7 +1143,7 @@ function updateLiveList(): void {
     ? (rows.length ? section(`✅ Lived ${SETTLE_HOURS}+ hours and passing (${rows.length})`, rows) : `<div class="divider">✅ Nothing that has lived ${SETTLE_HOURS}+ hours passes right now</div>`) +
       section('Old enough, but not passing yet', runnersUp) +
       section(`🆕 Dropped in the last minute (${justOut.length}): watch only`, justOut) +
-      section(`⏳ Too new to trust, most promising first (${waiting.length}): 95 in 100 this young are down 80%+ by the next day`, waiting)
+      section(`⏳ Too new to trust, most promising first (${waiting.length}): 95 in 100 this young are down 80%+ by the next day. Dumps can't be seen coming here: 7 in 10 had already lost half by the first price that showed a drop`, waiting)
     : rows.map(rowHtml).join('');
 
   wireRowHandlers(list);
@@ -1172,6 +1172,12 @@ function startRadarPoll(): void {
 const livePane = createLivePane(
   () => (view === 'home' && !collapsed ? (shadow?.querySelector<HTMLElement>('[data-pane="holds"]') ?? null) : null),
   (address) => void analyze(address, true),
+  copyToClipboard,
+  (v) => {
+    if (!v.live) return;
+    const got = Object.fromEntries(v.coins.flatMap((x) => (x.priceUsd === null ? [] : [[x.address, { p: x.priceUsd, at: Date.now() }]])));
+    takePrices(got, Object.keys(got));
+  },
 );
 function syncLivePane(): void {
   livePane.sync(!MOCK_MODE && view === 'home' && !collapsed && homeTab === 'holds' && !document.hidden);
@@ -1196,38 +1202,48 @@ function priceTag(address: string, known: number | null = null): string {
   return `<span class="price" data-price="${esc(address)}"${v ? ` title="${esc(priceTitle(v.p))}"` : ''}>${v ? esc(fmtPrice(v.p)) : '$…'}</span>`;
 }
 
+/** Take in new prices and rewrite the ones on screen. */
+function takePrices(got: Record<string, { p: number; at: number }>, asked: string[]): void {
+  const was = new Map(asked.map((a) => [a, priceNow.get(a)?.p]));
+  for (const [a, v] of Object.entries(got)) priceNow.set(a, v);
+  const now = Date.now();
+  shadow?.querySelectorAll<HTMLElement>('[data-price]').forEach((el) => {
+    const a = el.dataset.price!;
+    if (!was.has(a)) return;
+    const v = priceNow.get(a);
+    if (!v) {
+      el.textContent = 'no price';
+      return;
+    }
+    const old = was.get(a);
+    el.textContent = fmtPrice(v.p);
+    const stale = now - v.at > PRICES.staleMs;
+    el.classList.toggle('stale', stale);
+    el.title = `${priceTitle(v.p)}${stale ? ` · ${v.at ? `${Math.round((now - v.at) / 1000)}s old` : 'from the last scan'}, no newer price yet` : ''}`;
+    if (old !== undefined && old !== v.p) {
+      el.classList.add(v.p > old ? 'up' : 'down');
+      setTimeout(() => el.classList.remove('up', 'down'), 600);
+    }
+  });
+}
+
 let askingPrices = false;
+const askedAt = new Map<string, number>();
 function refreshPrices(): void {
   if (!shadow || collapsed || document.hidden || askingPrices) return;
   const on = [...shadow.querySelectorAll<HTMLElement>('[data-price]')].filter((el) => el.offsetParent !== null);
-  const want = [...new Set(on.map((el) => el.dataset.price!))].slice(0, PRICES.maxCoins);
+  // The live board already brings a price every second for the coins it follows;
+  // what is left on that tab is coins the tracker has dropped.
+  const every = view === 'home' && homeTab === 'holds' ? PRICES.droppedEveryMs : PRICES.everyMs * 0.75;
+  const due = (a: string) => Date.now() - Math.max(priceNow.get(a)?.at ?? 0, askedAt.get(a) ?? 0) > every;
+  const want = [...new Set(on.map((el) => el.dataset.price!))].filter(due).slice(0, PRICES.maxCoins);
   if (want.length === 0) return;
   askingPrices = true;
+  want.forEach((a) => askedAt.set(a, Date.now()));
   chrome.runtime.sendMessage({ type: 'GET_PRICES', addresses: want }, (res: PricesResponse | undefined) => {
     askingPrices = false;
-    if (chrome.runtime.lastError || !res?.ok || !shadow) return;
-    const now = Date.now();
-    const was = new Map(want.map((a) => [a, priceNow.get(a)]));
-    for (const [a, v] of Object.entries(res.prices)) priceNow.set(a, v);
-    shadow.querySelectorAll<HTMLElement>('[data-price]').forEach((el) => {
-      const a = el.dataset.price!;
-      if (!was.has(a)) return;
-      const v = priceNow.get(a);
-      if (!v) {
-        el.textContent = 'no price';
-        return;
-      }
-      const old = was.get(a)?.p;
-      el.textContent = fmtPrice(v.p);
-      const age = Math.round((now - v.at) / 1000);
-      const stale = age * 1000 > PRICES.staleMs;
-      el.classList.toggle('stale', stale);
-      el.title = `${priceTitle(v.p)}${stale ? ` · ${v.at ? `${age}s old` : 'from the last scan'}, no newer price yet` : ''}`;
-      if (old !== undefined && old !== v.p) {
-        el.classList.add(v.p > old ? 'up' : 'down');
-        setTimeout(() => el.classList.remove('up', 'down'), 600);
-      }
-    });
+    if (chrome.runtime.lastError || !res?.ok) return;
+    takePrices(res.prices, want);
   });
 }
 setInterval(refreshPrices, PRICES.everyMs);
@@ -1454,9 +1470,10 @@ function refreshGemsBox(): void {
           <div class="scan-item${g.status === 'ACTIVE' && mult !== null && mult >= 2 ? ' gem' : ''}" data-addr="${esc(g.address)}">
             <span class="mini-badge" style="background:${mult === null ? '#3a3f4c' : mult >= 1 ? '#2e7d4f' : '#8a3a10'};color:#fff">${esc(multTxt || '—')}</span>
             <span class="si-main">
-              <span class="si-sym">${esc(g.symbol ?? short(g.address))}<span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc(sm.label)}</span><span class="mcap">${esc(eurShort(g.spottedMcap))} → ${esc(g.lastMcap !== null ? eurShort(g.lastMcap) : '?')}</span></span>
+              <span class="si-sym">${esc(g.symbol ?? short(g.address))} ${priceTag(g.address)}<span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc(sm.label)}</span><span class="mcap">${esc(eurShort(g.spottedMcap))} → ${esc(g.lastMcap !== null ? eurShort(g.lastMcap) : '?')}</span></span>
               <span class="si-reason">${esc(ev)}</span>
             </span>
+            <button class="copy" data-copy="${esc(g.address)}" title="Copy token address">⧉</button>
             <button class="copy untrack" data-untrack="${esc(g.address)}" title="Stop tracking">✕</button>
           </div>`;
       })
@@ -1711,20 +1728,17 @@ function wireRowHandlers(list: HTMLElement): void {
 
 function copyToClipboard(text: string, btn: HTMLButtonElement): void {
   if (!text) return;
-  void navigator.clipboard
-    .writeText(text)
-    .then(() => {
-      const prev = btn.textContent;
-      btn.textContent = '✓';
-      btn.classList.add('copied');
-      setTimeout(() => {
-        btn.textContent = prev;
-        btn.classList.remove('copied');
-      }, 1200);
-    })
-    .catch(() => {
-      btn.textContent = '✕';
-    });
+  // Remembered once, so a second quick click can't leave the button stuck on ✓.
+  const label = (btn.dataset.label ??= btn.textContent ?? '⧉');
+  const show = (mark: string, ok: boolean) => {
+    btn.textContent = mark;
+    btn.classList.toggle('copied', ok);
+    setTimeout(() => {
+      btn.textContent = label;
+      btn.classList.remove('copied');
+    }, 1200);
+  };
+  void navigator.clipboard.writeText(text).then(() => show('✓', true), () => show('✕', false));
 }
 
 function ageShort(m: number | null): string {
@@ -2022,7 +2036,7 @@ function render(analysis: TokenAnalysis, risk: RiskResult, quality: QualityResul
     ${subLine}
     <div class="row">
       <button class="details-btn">Details ▾</button>
-      <span class="muted" style="font-size:11px">${esc(kg.tooNew ? `Scores stay low until a coin has lived ${SETTLE_HOURS} hours.` : gradeBlurb(kg.grade))}</span>
+      <span class="muted" style="font-size:11px">${esc(kg.tooNew ? `Under ${SETTLE_HOURS} hours old: no alarm is fast enough here. When coins this new dumped, 7 in 10 had lost half by the first price that showed it.` : gradeBlurb(kg.grade))}</span>
     </div>
     <div class="x-monitor"></div>
     <div class="longhold"></div>

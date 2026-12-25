@@ -125,7 +125,7 @@ export interface LivePane {
   sync(visible: boolean): void;
 }
 
-export function createLivePane(getRoot: () => HTMLElement | null, open: (address: string) => void): LivePane {
+export function createLivePane(getRoot: () => HTMLElement | null, open: (address: string) => void, copy: (address: string, btn: HTMLButtonElement) => void, seen: (v: LiveView) => void): LivePane {
   let port: chrome.runtime.Port | null = null;
   const lastCap = new Map<string, number>();
 
@@ -159,9 +159,11 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
         r = document.createElement('div');
         r.dataset.a = c.address;
         r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-price"></span><span class="lv-cap"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
-          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div><div class="lv-move"></div><div class="lv-facts"></div></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
+          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div><div class="lv-move"></div><div class="lv-facts"></div></div><div class="lv-btns"><button class="lv-copy" title="Copy token address">⧉</button><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
         const row = r;
         r.querySelector('.lv-sym')!.addEventListener('click', () => open(c.address));
+        const copyBtn = r.querySelector<HTMLButtonElement>('.lv-copy')!;
+        copyBtn.addEventListener('click', () => copy(c.address, copyBtn));
         r.querySelector('.lv-buy')!.addEventListener('click', () => {
           const slot = row.querySelector<HTMLElement>('.lv-slot')!;
           const cur = latest.get(c.address);
@@ -236,7 +238,10 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
         } catch {
           return; // extension was reloaded; this page needs a refresh
         }
-        port.onMessage.addListener((v: LiveView) => paint(v));
+        port.onMessage.addListener((v: LiveView) => {
+          paint(v);
+          seen(v);
+        });
         port.onDisconnect.addListener(() => {
           void chrome.runtime.lastError;
           port = null; // the next sync() reconnects

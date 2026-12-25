@@ -314,7 +314,8 @@ var LIVE = {
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
 };
-var PRICES = { everyMs: 2e3, maxCoins: 90, staleMs: 6e4 };
+var PRICES = { everyMs: 2e3, droppedEveryMs: 1e4, maxCoins: 90, staleMs: 6e4 };
+var LOCK_RETRY_MS = 10 * 6e4;
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -728,7 +729,8 @@ function summarizeLocks(locks) {
   return {
     shut: locks.filter((l) => l.shut === true).length,
     total: locks.length,
-    open: (locks.find((l) => l.shut === false) ?? locks.find((l) => l.shut === null))?.label ?? null
+    open: (locks.find((l) => l.shut === false) ?? locks.find((l) => l.shut === null))?.label ?? null,
+    unsure: locks.some((l) => l.shut === null)
   };
 }
 
@@ -1534,7 +1536,7 @@ function closedLine(closed) {
   const pnl = money.reduce((t, c) => t + c.amountUsd * (c.exitMcap / c.entryMcap - 1), 0);
   return `<div class="muted">Finished: ${known2.length} \xB7 ${known2.filter((c) => c.exitMcap > c.entryMcap).length} in profit${money.length ? ` \xB7 about ${pnl >= 0 ? "+" : "\u2212"}$${Math.abs(pnl).toFixed(0)} before fees` : ""}</div>`;
 }
-function createLivePane(getRoot, open) {
+function createLivePane(getRoot, open, copy, seen) {
   let port = null;
   const lastCap = /* @__PURE__ */ new Map();
   function paint(v) {
@@ -1563,9 +1565,11 @@ function createLivePane(getRoot, open) {
         r = document.createElement("div");
         r.dataset.a = c.address;
         r.innerHTML = `<div class="lv-top"><span class="lv-sym" title="Open the full check"></span><span class="lv-price"></span><span class="lv-cap"></span><span class="lv-call"></span><span class="lv-spark"></span></div>
-          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div><div class="lv-move"></div><div class="lv-facts"></div></div><div class="lv-btns"><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
+          <div class="lv-pos"></div><div class="lv-why"></div><div class="lv-bottom"><div><div class="lv-move"></div><div class="lv-facts"></div></div><div class="lv-btns"><button class="lv-copy" title="Copy token address">\u29C9</button><button class="lv-buy"></button><button class="lv-sold">I sold</button></div></div><div class="lv-slot"></div>`;
         const row = r;
         r.querySelector(".lv-sym").addEventListener("click", () => open(c.address));
+        const copyBtn = r.querySelector(".lv-copy");
+        copyBtn.addEventListener("click", () => copy(c.address, copyBtn));
         r.querySelector(".lv-buy").addEventListener("click", () => {
           const slot = row.querySelector(".lv-slot");
           const cur = latest.get(c.address);
@@ -1631,7 +1635,10 @@ function createLivePane(getRoot, open) {
         } catch {
           return;
         }
-        port.onMessage.addListener((v) => paint(v));
+        port.onMessage.addListener((v) => {
+          paint(v);
+          seen(v);
+        });
         port.onDisconnect.addListener(() => {
           void chrome.runtime.lastError;
           port = null;
@@ -2520,7 +2527,7 @@ function updateLiveList() {
         </div>`;
   };
   const section = (title, items) => items.length ? `<div class="divider">${title}</div>${items.map(rowHtml).join("")}` : "";
-  list.innerHTML = liveSafeOnly ? (rows.length ? section(`\u2705 Lived ${SETTLE_HOURS}+ hours and passing (${rows.length})`, rows) : `<div class="divider">\u2705 Nothing that has lived ${SETTLE_HOURS}+ hours passes right now</div>`) + section("Old enough, but not passing yet", runnersUp) + section(`\u{1F195} Dropped in the last minute (${justOut.length}): watch only`, justOut) + section(`\u23F3 Too new to trust, most promising first (${waiting.length}): 95 in 100 this young are down 80%+ by the next day`, waiting) : rows.map(rowHtml).join("");
+  list.innerHTML = liveSafeOnly ? (rows.length ? section(`\u2705 Lived ${SETTLE_HOURS}+ hours and passing (${rows.length})`, rows) : `<div class="divider">\u2705 Nothing that has lived ${SETTLE_HOURS}+ hours passes right now</div>`) + section("Old enough, but not passing yet", runnersUp) + section(`\u{1F195} Dropped in the last minute (${justOut.length}): watch only`, justOut) + section(`\u23F3 Too new to trust, most promising first (${waiting.length}): 95 in 100 this young are down 80%+ by the next day. Dumps can't be seen coming here: 7 in 10 had already lost half by the first price that showed a drop`, waiting) : rows.map(rowHtml).join("");
   wireRowHandlers(list);
 }
 var radarTimer = null;
@@ -2537,7 +2544,13 @@ function startRadarPoll() {
 }
 var livePane = createLivePane(
   () => view === "home" && !collapsed ? shadow?.querySelector('[data-pane="holds"]') ?? null : null,
-  (address) => void analyze(address, true)
+  (address) => void analyze(address, true),
+  copyToClipboard,
+  (v) => {
+    if (!v.live) return;
+    const got = Object.fromEntries(v.coins.flatMap((x) => x.priceUsd === null ? [] : [[x.address, { p: x.priceUsd, at: Date.now() }]]));
+    takePrices(got, Object.keys(got));
+  }
 );
 function syncLivePane() {
   livePane.sync(!MOCK_MODE && view === "home" && !collapsed && homeTab === "holds" && !document.hidden);
@@ -2554,38 +2567,44 @@ function priceTag(address, known2 = null) {
   const v = priceNow.get(address);
   return `<span class="price" data-price="${esc2(address)}"${v ? ` title="${esc2(priceTitle(v.p))}"` : ""}>${v ? esc2(fmtPrice(v.p)) : "$\u2026"}</span>`;
 }
+function takePrices(got, asked) {
+  const was = new Map(asked.map((a) => [a, priceNow.get(a)?.p]));
+  for (const [a, v] of Object.entries(got)) priceNow.set(a, v);
+  const now2 = Date.now();
+  shadow?.querySelectorAll("[data-price]").forEach((el) => {
+    const a = el.dataset.price;
+    if (!was.has(a)) return;
+    const v = priceNow.get(a);
+    if (!v) {
+      el.textContent = "no price";
+      return;
+    }
+    const old = was.get(a);
+    el.textContent = fmtPrice(v.p);
+    const stale = now2 - v.at > PRICES.staleMs;
+    el.classList.toggle("stale", stale);
+    el.title = `${priceTitle(v.p)}${stale ? ` \xB7 ${v.at ? `${Math.round((now2 - v.at) / 1e3)}s old` : "from the last scan"}, no newer price yet` : ""}`;
+    if (old !== void 0 && old !== v.p) {
+      el.classList.add(v.p > old ? "up" : "down");
+      setTimeout(() => el.classList.remove("up", "down"), 600);
+    }
+  });
+}
 var askingPrices = false;
+var askedAt = /* @__PURE__ */ new Map();
 function refreshPrices() {
   if (!shadow || collapsed || document.hidden || askingPrices) return;
   const on = [...shadow.querySelectorAll("[data-price]")].filter((el) => el.offsetParent !== null);
-  const want = [...new Set(on.map((el) => el.dataset.price))].slice(0, PRICES.maxCoins);
+  const every = view === "home" && homeTab === "holds" ? PRICES.droppedEveryMs : PRICES.everyMs * 0.75;
+  const due = (a) => Date.now() - Math.max(priceNow.get(a)?.at ?? 0, askedAt.get(a) ?? 0) > every;
+  const want = [...new Set(on.map((el) => el.dataset.price))].filter(due).slice(0, PRICES.maxCoins);
   if (want.length === 0) return;
   askingPrices = true;
+  want.forEach((a) => askedAt.set(a, Date.now()));
   chrome.runtime.sendMessage({ type: "GET_PRICES", addresses: want }, (res) => {
     askingPrices = false;
-    if (chrome.runtime.lastError || !res?.ok || !shadow) return;
-    const now2 = Date.now();
-    const was = new Map(want.map((a) => [a, priceNow.get(a)]));
-    for (const [a, v] of Object.entries(res.prices)) priceNow.set(a, v);
-    shadow.querySelectorAll("[data-price]").forEach((el) => {
-      const a = el.dataset.price;
-      if (!was.has(a)) return;
-      const v = priceNow.get(a);
-      if (!v) {
-        el.textContent = "no price";
-        return;
-      }
-      const old = was.get(a)?.p;
-      el.textContent = fmtPrice(v.p);
-      const age = Math.round((now2 - v.at) / 1e3);
-      const stale = age * 1e3 > PRICES.staleMs;
-      el.classList.toggle("stale", stale);
-      el.title = `${priceTitle(v.p)}${stale ? ` \xB7 ${v.at ? `${age}s old` : "from the last scan"}, no newer price yet` : ""}`;
-      if (old !== void 0 && old !== v.p) {
-        el.classList.add(v.p > old ? "up" : "down");
-        setTimeout(() => el.classList.remove("up", "down"), 600);
-      }
-    });
+    if (chrome.runtime.lastError || !res?.ok) return;
+    takePrices(res.prices, want);
   });
 }
 setInterval(refreshPrices, PRICES.everyMs);
@@ -2763,9 +2782,10 @@ function refreshGemsBox() {
           <div class="scan-item${g.status === "ACTIVE" && mult !== null && mult >= 2 ? " gem" : ""}" data-addr="${esc2(g.address)}">
             <span class="mini-badge" style="background:${mult === null ? "#3a3f4c" : mult >= 1 ? "#2e7d4f" : "#8a3a10"};color:#fff">${esc2(multTxt || "\u2014")}</span>
             <span class="si-main">
-              <span class="si-sym">${esc2(g.symbol ?? short(g.address))}<span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span><span class="mcap">${esc2(eurShort(g.spottedMcap))} \u2192 ${esc2(g.lastMcap !== null ? eurShort(g.lastMcap) : "?")}</span></span>
+              <span class="si-sym">${esc2(g.symbol ?? short(g.address))} ${priceTag(g.address)}<span class="lh-tier" style="background:${sm.color};color:${sm.textColor}">${esc2(sm.label)}</span><span class="mcap">${esc2(eurShort(g.spottedMcap))} \u2192 ${esc2(g.lastMcap !== null ? eurShort(g.lastMcap) : "?")}</span></span>
               <span class="si-reason">${esc2(ev)}</span>
             </span>
+            <button class="copy" data-copy="${esc2(g.address)}" title="Copy token address">\u29C9</button>
             <button class="copy untrack" data-untrack="${esc2(g.address)}" title="Stop tracking">\u2715</button>
           </div>`;
     }).join("");
@@ -2972,17 +2992,16 @@ function wireRowHandlers(list) {
 }
 function copyToClipboard(text, btn) {
   if (!text) return;
-  void navigator.clipboard.writeText(text).then(() => {
-    const prev = btn.textContent;
-    btn.textContent = "\u2713";
-    btn.classList.add("copied");
+  const label = btn.dataset.label ??= btn.textContent ?? "\u29C9";
+  const show = (mark, ok) => {
+    btn.textContent = mark;
+    btn.classList.toggle("copied", ok);
     setTimeout(() => {
-      btn.textContent = prev;
+      btn.textContent = label;
       btn.classList.remove("copied");
     }, 1200);
-  }).catch(() => {
-    btn.textContent = "\u2715";
-  });
+  };
+  void navigator.clipboard.writeText(text).then(() => show("\u2713", true), () => show("\u2715", false));
 }
 function ageShort(m) {
   if (m === null) return "";
@@ -3194,7 +3213,7 @@ function render(analysis, risk, quality, mock) {
     ${subLine}
     <div class="row">
       <button class="details-btn">Details \u25BE</button>
-      <span class="muted" style="font-size:11px">${esc2(kg.tooNew ? `Scores stay low until a coin has lived ${SETTLE_HOURS} hours.` : gradeBlurb(kg.grade))}</span>
+      <span class="muted" style="font-size:11px">${esc2(kg.tooNew ? `Under ${SETTLE_HOURS} hours old: no alarm is fast enough here. When coins this new dumped, 7 in 10 had lost half by the first price that showed it.` : gradeBlurb(kg.grade))}</span>
     </div>
     <div class="x-monitor"></div>
     <div class="longhold"></div>

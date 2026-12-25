@@ -248,6 +248,7 @@ var LIVE = {
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
 };
+var LOCK_RETRY_MS = 10 * 6e4;
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,

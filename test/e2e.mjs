@@ -181,7 +181,7 @@ await sw.evaluate((WALLETS) => {
   globalThis.__hits = [];
   globalThis.fetch = async (url, init = {}) => {
     const [status, body] = route(String(url), init);
-    globalThis.__hits.push(`${status} ${new URL(String(url)).host}${new URL(String(url)).pathname.slice(0, 50)}${init.body ? ' ' + JSON.parse(init.body).method : ''}`);
+    globalThis.__hits.push(`${status} ${new URL(String(url)).host}${new URL(String(url)).pathname.slice(0, String(url).includes("/tokens/v1/") ? 2000 : 50)}${init.body ? ' ' + JSON.parse(init.body).method : ''}`);
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   };
   return 'fake network installed';
@@ -359,7 +359,11 @@ const t0 = Date.now();
 const live1 = await board(/713\.0k/);
 const lag = Date.now() - t0;
 await page.waitForTimeout(3000);
-const dexRate = ((await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length)) - dexBefore) / ((Date.now() - t0) / 1000);
+const priceAsks = await sw.evaluate((n) => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).slice(n), dexBefore);
+const boardSecs = (Date.now() - t0) / 1000;
+const isBoard = (h) => h.includes(G2); // the live board's request; the other is for coins the tracker dropped
+const dexRate = priceAsks.filter(isBoard).length / boardSecs;
+const droppedAsks = priceAsks.filter((h) => !isBoard(h)).length;
 if (process.env.CK_SHOTS) { fs.mkdirSync(process.env.CK_SHOTS, { recursive: true }); await page.setViewportSize({ width: 1100, height: 900 }); await page.screenshot({ path: path.join(process.env.CK_SHOTS, '0-live.png') }); }
 await sw.evaluate(() => { globalThis.__sc.g2 = 820_000; });
 const live2 = await board(/PROFIT TARGET/);
@@ -393,7 +397,7 @@ const after0 = await sw.evaluate(() => globalThis.__hits.filter((h) => h.include
 await pop.waitForTimeout(5000);
 const afterSold = (await sw.evaluate(() => globalThis.__hits.filter((h) => h.includes('/tokens/v1/')).length)) - after0;
 console.log('\n=== 💥 CRASH, PANEL CLOSED ===', `alert after ${crashLag}ms: ${crash?.title}`, crashNote, `alarm ${alarmOn} → ${alarmOff}`, `· ${afterSold} checks in 5 s once sold`);
-console.log('\n=== ⚡ LIVE BOARD ===', `price change shown after ${lag}ms · ${dexRate.toFixed(2)} price checks a second · ${idle1 - idle0} while on another tab`);
+console.log('\n=== ⚡ LIVE BOARD ===', `price change shown after ${lag}ms · ${dexRate.toFixed(2)} price checks a second (+${droppedAsks} for dropped coins in ${boardSecs.toFixed(0)} s) · ${idle1 - idle0} while on another tab`);
 console.log('  ' + (live3.match(/Your coins, live[\s\S]{0,900}/) ?? ['(missing)'])[0].replace(/\s*\|\s*/g, ' | '));
 
 // ── 9. Every coin on every tab shows its current price ───────────────────────
@@ -409,6 +413,21 @@ const priceTags = async () => {
 };
 const priceReport = {};
 for (const t of ['picks', 'live', 'radar', 'holds']) { await clickTab(t); await page.waitForTimeout(2600); priceReport[t] = await priceTags(); }
+// The copy button on a live row really puts the coin's address on the clipboard.
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://gmgn.ai' });
+const copyHit = await (async () => {
+  const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+  let id = null;
+  const walk = (n) => { const at = n.attributes ?? []; for (let i = 0; i < at.length; i += 2) if (id === null && at[i] === 'class' && at[i + 1] === 'lv-copy') id = n.nodeId; (n.children ?? []).forEach(walk); (n.shadowRoots ?? []).forEach(walk); };
+  walk(root);
+  if (id === null) return null;
+  await cdp.send('DOM.scrollIntoViewIfNeeded', { nodeId: id });
+  const q = (await cdp.send('DOM.getBoxModel', { nodeId: id })).model.content;
+  await page.mouse.click((q[0] + q[4]) / 2, (q[1] + q[5]) / 2);
+  await page.waitForTimeout(300);
+  return page.evaluate(() => navigator.clipboard.readText());
+})();
+console.log('\n=== ⧉ COPY ===', copyHit);
 await clickTab('picks');
 await sw.evaluate(() => { globalThis.__sc.g2 = 630_000; });
 const tMove = Date.now();
@@ -468,6 +487,7 @@ for (const site of ['gmgn.ai', 'pump.fun', 'dextools.io']) {
 check(/Bought at \| ?|Bought at/.test(live0) && /\+50\.0%/.test(live0) && /\$100 →/.test(live0), 'live board shows your own profit from the entry you typed');
 check(/713\.0k/.test(live1) && lag > 5 && lag < 4000, 'a price change reaches the board within seconds');
 check(dexRate > 0.7 && dexRate < 1.4, `prices are checked about once a second (${dexRate.toFixed(2)}/s)`);
+check(droppedAsks <= Math.ceil(boardSecs / 10) + 1, `dropped coins are asked about at most every 10 seconds (${droppedAsks} in ${boardSecs.toFixed(0)} s)`);
 check(/PROFIT TARGET/.test(live2) && /Selling 49% would return/.test(live2), 'doubling your money shows the profit target');
 check(/HEADS UP/.test(live3) && /The dev is selling: down from 4\.0% to 0\.5%/.test(live3), 'the dev selling is reported, ahead of the profit target');
 check(idle1 > idle0, 'a coin you hold stays watched with the board closed');
@@ -514,6 +534,7 @@ check(picks.ok && picks.picks.find((p) => !p.lowCap)?.symbol === 'SURV' && picks
 check(/Max size: \$30/.test(cardTxt), 'risk plan: $1,000 bankroll × 2% × 1.5 (long-hold candidate) = $30 max');
 check(seedRow && seedRow.early && seedRow.early.score > 0 && seedRow.early.verdict !== 'REJECT', 'feed shows a real 🌱 launch score for an unverified launch (not a capped 50%)');
 check(dropped && ['graduated', 'x2', 'x5', 'dropped'].every((k) => dropped.fired.includes(k)) && dropped.events.some((e) => /Spotted at \$45k/.test(e.text)), 'full alert trail: spotted → graduated → 2× → 5× → thesis broken');
+check(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(copyHit ?? ''), `the copy button on a live row copies the coin's address (${copyHit})`);
 check(moved && moveLag < 5000, `a price change reaches the Picks list within seconds (${moveLag}ms)`);
 check(pricesOk && ['picks', 'live', 'radar', 'holds'].every((t) => priceReport[t].length > 0), `every coin on every tab shows its price (${shownPrices.length} shown)`);
 console.log(fails.length ? `\n✗ E2E FAILED: ${fails.join('; ')}` : '\n✓ E2E passed — every layer ran end to end.');

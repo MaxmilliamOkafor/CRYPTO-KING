@@ -595,7 +595,8 @@ var LIVE = {
   /** When each logged alert is compared with the price. */
   checkAfterMinutes: [15, 60, 360, 1440]
 };
-var PRICES = { everyMs: 2e3, maxCoins: 90, staleMs: 6e4 };
+var PRICES = { everyMs: 2e3, droppedEveryMs: 1e4, maxCoins: 90, staleMs: 6e4 };
+var LOCK_RETRY_MS = 10 * 6e4;
 var SIGNALS = {
   staleMs: 6 * 6e4,
   deadLiquidityUsd: 100,
@@ -2926,7 +2927,8 @@ function summarizeLocks(locks2) {
   return {
     shut: locks2.filter((l) => l.shut === true).length,
     total: locks2.length,
-    open: (locks2.find((l) => l.shut === false) ?? locks2.find((l) => l.shut === null))?.label ?? null
+    open: (locks2.find((l) => l.shut === false) ?? locks2.find((l) => l.shut === null))?.label ?? null,
+    unsure: locks2.some((l) => l.shut === null)
   };
 }
 
@@ -5221,7 +5223,7 @@ async function doRadarSweep() {
   const prevRows = new Map(store.rows.map((r) => [r.address, r]));
   const deepDue = [...quick.entries()].filter(([mint]) => {
     const prev = prevRows.get(mint);
-    return !prev?.deepAt || now2 - prev.deepAt > LONG_HOLD.reassessHours * 36e5;
+    return !prev?.deepAt || now2 - prev.deepAt > (prev.passed && prev.locks?.unsure ? LOCK_RETRY_MS : LONG_HOLD.reassessHours * 36e5);
   }).sort((a, b) => b[1].rank - a[1].rank).slice(0, LONG_HOLD.radarDeepChecksPerSweep);
   const deep = /* @__PURE__ */ new Map();
   const autoTrack = [];
@@ -5660,7 +5662,7 @@ function applyCheck(g, out, notes) {
   if (g.peakMcap && out.mcap !== null && out.mcap < g.peakMcap * 0.4) {
     fire("drawdown60", "bad", `Down ${Math.round((1 - out.mcap / g.peakMcap) * 100)}% from its peak since you spotted it.`, `\u26A0 ${sym} is down 60%+ from its peak`);
   }
-  g.nextCheckAt = now2 + EARLY_GEM.recheckMinutes[e.stage] * 6e4;
+  g.nextCheckAt = now2 + Math.min(EARLY_GEM.recheckMinutes[e.stage] * 6e4, g.locks.unsure ? LOCK_RETRY_MS : Infinity);
   trimGem(g);
 }
 function snapOf(out) {

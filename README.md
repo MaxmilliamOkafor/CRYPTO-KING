@@ -34,14 +34,16 @@ Open a coin and press **👁 Watch** or **💼 I bought this** (type the market 
 |---|---|---|
 | 🔴 **Rugged: pool empty** | The pool is empty, on two readings in a row | Yes |
 | 🎯 **Your limit hit** | Down 35% on what you paid, or a 1.8×+ gain has fallen 40% from its best since you bought | Yes |
-| 🟠 **Heads up** | The dev sold · money left the pool · holders dropped 8%+ in about 12 minutes | Dev and pool only |
+| 🟠 **Heads up** | Crashing: 25%+ down in about a minute · the dev sold · money left the pool · holders dropped 8%+ in about 12 minutes | All but holders |
 | 💰 **Profit target** | 2×, 3×, 5×, 10×… what you paid, with how much to sell to get your money back | Yes |
 
 - **There is no "buy now" or "buy the dip" label.** We built both, tested them, and they were no better than chance.
 - **Up 60%+ in 10 minutes shows "don't chase it"**, the one price pattern that held up in the test.
 - **These say what happened, not what comes next.** What is really known about each one is under [Do the alerts work?](#do-the-alerts-work)
 - **Every alert is logged and marked** against the price 15 minutes, 1 hour, 6 hours and a day later, so you can see on the board whether they have been right.
-- **How live:** the price is *asked for* every second. The free sources update it every few seconds to half a minute, and holders and the dev's coins about every 5 seconds. With the panel closed, coins are checked once a minute.
+- **How live:** the price is *asked for* every second. The free sources update it every few seconds to half a minute, and holders and the dev's coins about every 5 seconds. 
+- **While you do something else:** once you press **💼 I bought this**, that coin is checked every 2 seconds even with the panel closed, as long as Chrome is open and the computer is awake. Its warnings stay on screen and a loud alarm plays for about 45 seconds. Turn it off or test it under ⚡ My coins. Coins you only watch are checked once a minute.
+- **Current price on every coin, on every tab,** refreshed about every 2 seconds while you look. `$0.0(5)1337` means five zeros after the point: $0.000001337. Grey = no newer price than a minute ago.
 - **Your entries stay in your browser.** Nothing is read from a wallet.
 
 ## 🔒 The ten locks
@@ -66,6 +68,19 @@ We looked up every coin with $15k+ market cap and 100+ holders again about 20 ho
 | 1–7 days | 55 | 0% | 13% | 36% |
 
 Under 3 hours, nothing we tried told the survivors apart: not holders, market cap, socials, how fast it graduated or the dev's record. So whatever a coin looks like, it is held to **15%** under 3 hours and **35%** under 12, and can't be a pick, a 💎 or an alert. It is followed, and moves up if it survives.
+
+**Can an early dump be seen coming?** No. We recorded 1,600 new launches every 10 seconds on 25 December 2026. Of the 85 that reached $7k, 53 halved while we watched, and in 37 of those 53 (70%) the first price that showed a drop was already down by half or more: usually 77% down, within 10 seconds. Signs we tested, as the chance of halving within 2 minutes in two halves of the coins:
+
+| Sign | First half | Second half |
+|---|---|---|
+| Any moment | 8% | 13% |
+| Top 10 wallets sold 2%+ of supply | 22% | 9% |
+| Dev sold 0.5%+ of supply | 20% | 0% |
+| Holders falling | 6% | 24% |
+| More sold than bought | 9% | 15% |
+| Price already down 10%+ in 30 seconds | 21% | 18% |
+
+Only the last points the same way clearly in both, and it is a drop that has already started. With 26 dumps this is a small test, but no sign was good enough to call a warning. The protection is not holding coins this young.
 
 One day of data, and the middle rows are few coins. "Higher" means higher at one moment a day later, not a profit you could have taken.
 
@@ -92,7 +107,20 @@ At the top of Picks: coins 7+ days old with $40k+ in the pool, 1,000+ holders, e
 | 7+ days old, smaller pool | 151 | 7 | 22% | 0.95× |
 | 12 hours to 7 days old | 67 | 8 | 45% | 0.96× |
 
-**They held. They did not make money on average.** One day of data, and the $40k line was chosen from it. The extension can't sell for you while you sleep: set a stop-loss where you trade, knowing that in a fast crash it can fill far lower.
+**They held. They did not make money on average.** One day of data, and the $40k line was chosen from it.
+
+**😌 Calm first.** We then took hourly prices of 270 coins 7+ days old ($100k–5M cap), "bought" every one at 22:00 UTC on 49 nights and looked 24 hours later. Calm = up 7% or less that day, and 10% or less of its market cap traded.
+
+| Fell 20% or more | 24 older nights | 25 newer nights |
+|---|---|---|
+| **Calm** | 6% of 520 | 4% of 1,064 |
+| Busy | 17% of 320 | 15% of 893 |
+
+**Nothing we tried found coins that grow overnight.** We looked at recent moves over 6 hours to 7 days, volume, swings, distance from the high, size and age. The best sign on the older nights (far below its high: +5.4%) made +0.4% on the newer ones, less than the fees. Only coins still alive at the end could be tested, so real results are somewhat worse.
+
+**📓 The list marks itself.** Each coin it shows is looked up 8 and 24 hours later, and the result is shown above the list, dead coins included.
+
+The extension can't sell for you while you sleep: set a stop-loss where you trade, knowing that in a fast crash it can fill far lower.
 
 ## How it works
 
@@ -131,6 +159,7 @@ Tested on 24 December 2026 on 189 coins with minute-by-minute prices and 278 lau
 | Down 50% from its high | 12% then halved, 12% normally (52 cases) | **Removed** |
 | Dip holding | The price shape: no difference in 281 cases. The full rule: 26 cases, lower 10 minutes later in 62% | **Removed** |
 | Entry / still growing | No real difference after 30 minutes (43 cases). A small lead at 10 minutes disappears once coins that vanished are counted | **Removed**, plain text |
+| Crashing (25%+ in about a minute) | Not a forecast: it tells you within seconds what has already happened. See "fast drop" above | Kept as a fact, with alarm |
 | Dev sold | 40% then halved, and so did 40% of coins whose dev still held (42 cases) | Kept as a fact, not an exit warning |
 | Money leaving the pool, holders leaving | Too few cases to judge | Kept as facts |
 | Your stop, trailing profit, target | Your own lines, not forecasts | Kept, labelled as your limits |

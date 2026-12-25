@@ -22,6 +22,8 @@ export interface LockSummary {
   total: number;
   /** The first lock that is open or unchecked; null when every one is shut. */
   open: string | null;
+  /** At least one could not be checked: worth asking again soon. */
+  unsure?: boolean;
 }
 
 export const LOCK_LIMITS = { devPct: 2, walletPct: 5, top10Pct: 25, insiderPct: 10, taxBps: 0 };
@@ -71,5 +73,6 @@ export function summarizeLocks(locks: Lock[]): LockSummary {
     shut: locks.filter((l) => l.shut === true).length,
     total: locks.length,
     open: (locks.find((l) => l.shut === false) ?? locks.find((l) => l.shut === null))?.label ?? null,
+    unsure: locks.some((l) => l.shut === null),
   };
 }

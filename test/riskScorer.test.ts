@@ -1121,7 +1121,8 @@ test('LOCKS: only what is confirmed counts, and a locked coin leads the picks', 
   t.mint = { ...t.mint!, mintAuthorityActive: false, freezeAuthorityActive: false, permanentDelegateActive: false, transferHookActive: false, defaultAccountFrozen: false, nonTransferable: false, transferFeeBps: null };
   t.holders = { ...t.holders!, bundledLaunchPct: 1 };
   t.market = { ...t.market!, liquidityEur: 14_000, lpStatus: 'burned', sellSimulation: { ok: true } as never };
-  assert.deepEqual(summarizeLocks(checkLocks(t)), { shut: 10, total: 10, open: null });
+  assert.deepEqual(summarizeLocks(checkLocks(t)), { shut: 10, total: 10, open: null, unsure: false });
+  assert.equal(summarizeLocks(checkLocks({ ...t, market: { ...t.market!, sellSimulation: null } })).unsure, true, 'a check that got no answer is asked again soon');
   const open = (f: (x: TokenAnalysis) => void) => {
     const x = structuredClone(t);
     f(x);

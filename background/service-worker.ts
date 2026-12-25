@@ -22,6 +22,7 @@ import {
   EXIT_REALITY,
   LIVE_FEED,
   LONG_HOLD,
+  LOCK_RETRY_MS,
   MOCK_MODE,
   PRICES,
   NURSERY,
@@ -1269,7 +1270,7 @@ async function doRadarSweep(): Promise<void> {
   const deepDue = [...quick.entries()]
     .filter(([mint]) => {
       const prev = prevRows.get(mint);
-      return !prev?.deepAt || now - prev.deepAt > LONG_HOLD.reassessHours * 3_600_000;
+      return !prev?.deepAt || now - prev.deepAt > (prev.passed && prev.locks?.unsure ? LOCK_RETRY_MS : LONG_HOLD.reassessHours * 3_600_000);
     })
     .sort((a, b) => b[1].rank - a[1].rank)
     .slice(0, LONG_HOLD.radarDeepChecksPerSweep);
@@ -1836,7 +1837,7 @@ function applyCheck(g: TrackedGem, out: NonNullable<LhOut>, notes: Array<{ id: s
     fire('drawdown60', 'bad', `Down ${Math.round((1 - out.mcap / g.peakMcap) * 100)}% from its peak since you spotted it.`, `⚠ ${sym} is down 60%+ from its peak`);
   }
 
-  g.nextCheckAt = now + EARLY_GEM.recheckMinutes[e.stage] * 60_000;
+  g.nextCheckAt = now + Math.min(EARLY_GEM.recheckMinutes[e.stage] * 60_000, g.locks.unsure ? LOCK_RETRY_MS : Infinity);
   trimGem(g);
 }
 

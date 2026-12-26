@@ -56,3 +56,15 @@ export function holderPace(holderCount: number | null, ageHours: number | null, 
   const added = (change: number | null | undefined) => (change == null || change <= -100 ? null : holderCount - holderCount / (1 + change / 100));
   return added(a?.holderChange1h);
 }
+
+/**
+ * A crowd that is not one. Counted on the chain on 26 December 2026: SANT had
+ * 11,825 holders and 6 real buyers in 24 hours, JESUS 8,695 and 9. The other
+ * twelve coins had one real buyer per 10 to 80 holders. The holder count is
+ * right, but what it suggests is not. Not tested as a forecast. 0 real buyers
+ * is what the source says when it has no figure, so it proves nothing.
+ */
+export const madeUpCrowd = (holders: number | null, realBuyers24h: number | null, ageHours: number | null): boolean =>
+  holders !== null && holders >= 1000 && !!realBuyers24h && realBuyers24h / holders < 0.003 && ageHours !== null && ageHours <= 72;
+
+export const crowdNote = (holders: number, realBuyers24h: number): string => `${holders.toLocaleString('en-US')} holders but only ${realBuyers24h} real ${realBuyers24h === 1 ? 'buyer' : 'buyers'} in 24h: the crowd looks bot-made.`;

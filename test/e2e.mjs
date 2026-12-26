@@ -64,6 +64,7 @@ await sw.evaluate((WALLETS) => {
   const NEWB = 'TooNewGem11111111111111111111111111111111';
   const G2 = 'YoungGem2111111111111111111111111111111111';
   const G2P = 'YoungGemPoo11111111111111111111111111111';
+  const LOWP = 'LowCapGemPoo11111111111111111111111111111';
   const PDA = '5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1'; // a real off-curve pool authority
   const VAULT = `Vau${'z'.repeat(37)}A`;
   const sc = (globalThis.__sc = { graduated: false, devPct: 0.4, rpcRefusesHolders: false, jupDown: false });
@@ -114,7 +115,7 @@ await sw.evaluate((WALLETS) => {
     baseToken: { address: mint, symbol: sym, name: sym }, priceUsd: String(mcap / 1e9), marketCap: mcap, fdv: mcap,
     liquidity: { usd: liq }, volume: { h24: vol }, priceChange: { m5: 0.1, h1: 1.2, h6: 3, h24: 5 },
     txns: { h1: { buys: 120, sells: 90 } }, pairCreatedAt: now - ageDays * DAY });
-  const pairs = () => ({ [M]: pair(M, P, 'SURV', 600000, 4400000, 4000000, 'pumpswap', 18), [G2]: pair(G2, G2P, 'GEM2', 90000, sc.g2 ?? 600000, 700000, 'pumpswap', 2),
+  const pairs = () => ({ [M]: pair(M, P, 'SURV', 600000, 4400000, 4000000, 'pumpswap', 18), [G2]: pair(G2, G2P, 'GEM2', 90000, sc.g2 ?? 600000, 700000, 'pumpswap', 2), [LOW]: pair(LOW, LOWP, 'LOWCAP', 9500, 26000, 40000, 'pumpswap', 0.6),
     ...(sc.graduated ? { [S]: pair(S, SP, 'SEED', 60000, 250000, 300000, 'pumpswap', 0.55) } : {}) });
 
   /* ── RPC (only reached with a Helius key) ── */
@@ -160,6 +161,12 @@ await sw.evaluate((WALLETS) => {
         return [200, { pairs: Object.values(pairs()).filter((p) => pools.includes(p.pairAddress)) }];
       }
       return [200, u.pathname.startsWith('/token-') ? [] : { pairs: null }];
+    }
+    // Hourly history: SURV its 18 days; the young ones a high 30% above today's price.
+    if (u.host === 'api.geckoterminal.com' && u.pathname.endsWith('/ohlcv/hour')) {
+      const p = u.pathname.includes(P) ? null : Object.values(pairs()).find((x) => u.pathname.includes(x.pairAddress));
+      const px = p ? Number(p.priceUsd) : 0;
+      return [200, { data: { attributes: { ohlcv_list: p ? [[Math.floor(now / 1000) - 3600, px * 1.3, px * 1.3, px, px, 900], [Math.floor(now / 1000) - 7200, px * 0.8, px * 1.3, px * 0.8, px * 1.3, 900]] : candles } } }];
     }
     if (u.host === 'api.geckoterminal.com') return u.pathname.includes(P) && u.pathname.endsWith('/ohlcv/day') ? [200, { data: { attributes: { ohlcv_list: candles } } }] : [404, {}];
     if (u.host === 'api.rugcheck.xyz') {
@@ -328,6 +335,29 @@ console.log('=== HELD COIN DRAINED ===', (held.match(/"alerted":\[[^\]]*\]/) ?? 
 await sw.evaluate(() => { globalThis.__sc.drained = false; });
 
 // ── 7. ⚡ Live board: price every second, own entry, dev sells → exit alert ─────
+// The explanation of a tab stays folded until its ⓘ is clicked.
+const infoState = async (press) => {
+  const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+  let box = null;
+  let btn = null;
+  const walk = (n, inPane) => {
+    const a = n.attributes ?? [];
+    const cls = a[a.indexOf('class') + 1] ?? '';
+    const pane = inPane || (a.includes('data-pane') && a[a.indexOf('data-pane') + 1] === 'live');
+    if (pane && a.includes('class') && /grade-legend/.test(cls)) box ??= n.nodeId;
+    if (pane && a.includes('class') && cls === 'info-btn') btn ??= n.nodeId;
+    [...(n.children ?? []), ...(n.shadowRoots ?? [])].forEach((c) => walk(c, pane));
+  };
+  walk(root, false);
+  const rect = async (id) => (await cdp.send('DOM.getBoxModel', { nodeId: id }).catch(() => null))?.model.content ?? null;
+  if (press) {
+    const q = btn && (await rect(btn));
+    if (!q) return 'no button';
+    await page.mouse.click((q[0] + q[4]) / 2, (q[1] + q[5]) / 2);
+    await page.waitForTimeout(300);
+  }
+  return box && (await rect(box)) ? 'open' : 'folded';
+};
 const clickTab = async (name) => {
   const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
   let id = null;
@@ -350,6 +380,8 @@ await page.bringToFront();
 await page.goto('https://gmgn.ai/trend');
 await page.waitForTimeout(2500);
 await pop.evaluate((a) => chrome.runtime.sendMessage({ type: 'SET_POSITION', address: a, symbol: 'GEM2', entryMcap: 400_000, amountUsd: 100 }), G2);
+await clickTab('live');
+const info = [await infoState(false), await infoState(true), await infoState(true)];
 await clickTab('holds');
 const board = async (re, tries = 20) => { let t = ''; for (let i = 0; i < tries; i++) { t = await shadowText(); if (re.test(t)) break; await page.waitForTimeout(500); } return t; };
 const live0 = await board(/600\.0k[\s\S]*Bought at/);
@@ -531,6 +563,11 @@ check(!(picks.picks ?? []).some((p) => (p.ageHours ?? 0) < 12), 'nothing under 1
 check((picks.picks ?? [])[0]?.locks?.open === null && picks.picks[0].locks.shut === 10, 'a coin with every lock confirmed leads the picks');
 check(picks.ok && picks.picks[0]?.symbol === 'LOWCAP' && picks.picks[0].lowCap, 'the fully locked early low cap leads Top Picks');
 check(picks.ok && picks.picks.find((p) => !p.early)?.symbol === 'SURV' && picks.picks.findIndex((p) => p.symbol === 'GEM2') < picks.picks.findIndex((p) => p.symbol === 'SURV') && picks.picks.some((p) => p.symbol === 'GEM2') && !picks.picks.some((p) => ['STONK', 'WASH', 'SEED'].includes(p.symbol)), 'Top Picks: best first, passing coins only (dropped seed excluded)');
+check(picks.ok && picks.million.rows.map((r) => r.symbol).join() === 'LOWCAP' && picks.million.rows[0].locks.pool.pct === 100, `Millionaire Gems: the tiny, busy, fully locked coin and nothing else (${(picks.million?.rows ?? []).map((r) => r.symbol)})`);
+check(/Millionaire Gems/.test(homeTxt) && /liquidity locked/.test(homeTxt) && /would pay out about/.test(homeTxt), 'the Millionaire Gems tab shows locked liquidity and the real payout');
+check(info.join() === 'folded,open,folded', `explanations are folded away until ⓘ is clicked (${info})`);
+check(/🔒 100%/.test(homeTxt) && /❔ lock|⛽ no pool yet|🔓/.test(homeTxt), 'every coin row carries its liquidity icon');
+check(picks.ok && picks.picks.every((p) => p.locks?.pool?.shut === true) && picks.picks.some((p) => p.past), 'every pick has confirmed locked liquidity, and price history is loaded');
 check(/Max size: \$30/.test(cardTxt), 'risk plan: $1,000 bankroll × 2% × 1.5 (long-hold candidate) = $30 max');
 check(seedRow && seedRow.early && seedRow.early.score > 0 && seedRow.early.verdict !== 'REJECT', 'feed shows a real 🌱 launch score for an unverified launch (not a capped 50%)');
 check(dropped && ['graduated', 'x2', 'x5', 'dropped'].every((k) => dropped.fired.includes(k)) && dropped.events.some((e) => /Spotted at \$45k/.test(e.text)), 'full alert trail: spotted → graduated → 2× → 5× → thesis broken');

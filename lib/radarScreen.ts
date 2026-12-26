@@ -14,7 +14,7 @@
  */
 
 import { LONG_HOLD } from '../config.ts';
-import { assessFlow, priceMove } from './activity.ts';
+import { assessFlow, crowdNote, madeUpCrowd, priceMove } from './activity.ts';
 import { realBuyers, type JupToken } from './jupiterTokens.ts';
 import { assessLiveState } from './liveState.ts';
 import type { TokenActivity } from './types.ts';
@@ -67,6 +67,7 @@ export function quickScreen(j: JupToken, ageDays: number | null, t = LONG_HOLD):
   const people = realBuyers(j, j.h24);
   const flow = assessFlow(j.h24.volumeUsd, liq, people === null ? null : { ...NO_ACTIVITY, organicBuyers24h: people });
   if (flow.verdict === 'fake') return fail(flow.note as string);
+  if (madeUpCrowd(j.holderCount, people, ageDays * 24)) return fail(crowdNote(j.holderCount!, people!));
   if (people !== null && people < 3) return fail(`Only ${people} real ${people === 1 ? 'buyer' : 'buyers'} in 24h — the rest is bots.`);
   if (live.state === 'DUMPING') return fail(`Dumping — ${live.reasons[0] ?? 'falling hard.'}`);
   if (j.h24.priceChange !== null && j.h24.priceChange <= -50) return fail('Down 50%+ in 24h.');

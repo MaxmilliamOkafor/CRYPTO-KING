@@ -105,7 +105,14 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
   /* ── Launchpad & liquidity lock ───────────────────────────────────── */
   const onCurve = jup?.graduated === false || (jup?.graduated == null && onLaunchCurve(null, dex?.dexId ?? null));
   const pumpGraduated = jup?.launchpad === 'pump.fun' ? jup.graduated : jup?.graduated === false ? false : null;
+  // RugCheck's figure counts only if it saw most of the money (it misses some
+  // pool types), and not in the first hour, when its report is still the old one.
+  const jupLiq = jup?.liquidityUsd ?? null;
+  const sawMost = audit.lpPoolsUsd !== null && (jupLiq === null || audit.lpPoolsUsd >= jupLiq * 0.5);
+  const madeAt = jup?.createdMs ?? null;
+  const lockedPct = !onCurve && sawMost && (madeAt === null || now - madeAt > 3_600_000) ? audit.lpLockedPct : null;
   const lpStatus = resolveLpStatus({
+    lockedPct,
     gmgn: gmgn.lpStatus,
     pumpGraduated,
     // No DexScreener answer (light scan, or not listed yet): a graduated
@@ -113,7 +120,7 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
     // Checked on-chain: 46 of 46 recent graduations.
     deepestDexId: dex?.dexId ?? (pumpGraduated === true ? 'pumpswap' : null),
     // Of a drained pool only dust is left, and RugCheck calls that dust "locked".
-    audit: audit.lpStatus === 'locked' && !onCurve && jup !== null && (jup.liquidityUsd ?? 0) < LIVE_STATE.deadLiquidityUsd ? null : audit.lpStatus,
+    audit: audit.lpStatus === 'locked' && !onCurve && ((jup !== null && (jupLiq ?? 0) < LIVE_STATE.deadLiquidityUsd) || (audit.lpPoolsUsd !== null && !sawMost)) ? null : audit.lpStatus,
   });
 
   /* ── Can it be sold? GMGN simulates the sell; Jupiter only ever ADDS
@@ -143,6 +150,9 @@ export function mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote
         liquidityEur: onCurve ? null : (jup?.liquidityUsd ?? dex?.liquidityUsd ?? gmgn.liquidityEur ?? null),
         volume24hEur: jup?.h24.volumeUsd ?? dex?.volume24hUsd ?? gmgn.volume24hEur ?? null,
         lpStatus,
+        lpLockedPct: lockedPct,
+        lpPoolsUsd: lockedPct === null ? null : audit.lpPoolsUsd,
+        lpUnlockAt: audit.lpUnlockAt,
         sellSimulation,
         priceChange5m: jup?.m5.priceChange ?? dex?.priceChange5m ?? null,
         priceChange1h: jup?.h1.priceChange ?? dex?.priceChange1h ?? null,

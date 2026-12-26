@@ -12,6 +12,7 @@
  */
 
 /** Risk signal buckets. NOTE: CONSIDER/NEUTRAL mean "lower observed risk", never "buy". */
+import type { PastRun } from './pastRun.ts';
 import type { LockSummary } from './locks.ts';
 import type { Outcome } from './outcomeLedger.ts';
 
@@ -98,6 +99,11 @@ export interface MarketInfo {
   volume24hEur: number | null;
   lpStatus: LpStatus;
   sellSimulation: SellSimulation | null;
+  /** Share of all its pools' money that is burned or locked, and the money itself. */
+  lpLockedPct?: number | null;
+  lpPoolsUsd?: number | null;
+  /** When the first lock runs out (ms); null = no end date found. */
+  lpUnlockAt?: number | null;
   /* Live momentum — how an ALREADY-rugged / actively-dumping coin is detected.
      null = unknown (never treated as healthy). */
   /** Optional: older fixtures predate it. */
@@ -208,6 +214,8 @@ export type SourceStatus = 'ok' | 'partial' | 'unavailable' | 'mock' | 'disabled
 export interface TokenAnalysis {
   /** Our own earlier measurements of it, oldest first. */
   seen?: GemSnapshot[];
+  /** Its price history before that (lib/pastRun.ts). */
+  past?: PastRun | null;
   /** Independent auditor's verdict (RugCheck), when a full scan fetched it. */
   audit?: { rugged: boolean | null; flags: string[] } | null;
   /** Who is actually trading it (Jupiter). Optional: fixtures predate it. */
@@ -423,6 +431,9 @@ export interface TrackedGem {
   nextCheckAt: number;
   /** Rug routes confirmed shut at the last check. */
   locks?: LockSummary;
+  past?: PastRun | null;
+  /** Why it passes, in one line. */
+  why?: string | null;
   /** Alert kinds already fired (each fires once). */
   fired: string[];
   /** Latest first, capped. */
@@ -465,6 +476,7 @@ export interface RadarRow {
   score: number | null;
   /** Rug routes confirmed shut (deep rows). */
   locks?: LockSummary;
+  past?: PastRun | null;
   /** Quick-screen rank 0–100 (every row). */
   rank: number;
   /** Deep rows: passed (CANDIDATE/WATCH/STRONG/PROMISING). Quick rows: true. */
@@ -543,7 +555,8 @@ export interface ClosedPosition {
 }
 /** Address → price in dollars and when it was read. */
 export type KnownPrices = Record<string, { p: number; at: number }>;
-export type PricesResponse = { ok: true; prices: Record<string, { p: number; at: number }> } | { ok: false; error: string };
+export type PoolIcons = Record<string, import('./locks.ts').PoolIcon>;
+export type PricesResponse = { ok: true; prices: Record<string, { p: number; at: number }>; pools: PoolIcons } | { ok: false; error: string };
 export interface LiveCoin {
   address: string;
   symbol: string | null;
@@ -594,7 +607,14 @@ export interface HealthRow {
   note: string | null;
 }
 export type PicksResponse =
-  | { ok: true; picks: import('./picks.ts').PickRow[]; next: import('./picks.ts').NextRow[]; prices: KnownPrices; overnight: import('./overnight.ts').OvernightRow[]; nightScores: import('./nightLog.ts').NightScore[]; watching: number; scannedLaunches: number; sweptAt: number | null }
+  | {
+      ok: true;
+      /** Already fell 65%+ from their high. Apart from that they pass. */
+      crashed: import('./picks.ts').PickRow[];
+      /** How many passing coins were kept off the list, and why. */
+      hidden: Partial<Record<import('./picks.ts').HiddenWhy, number>>;
+      million: { rows: import('./millionaire.ts').MillionRow[]; near: import('./millionaire.ts').NearMiss[]; scores: import('./nightLog.ts').NightScore[] };
+      picks: import('./picks.ts').PickRow[]; next: import('./picks.ts').NextRow[]; prices: KnownPrices; overnight: import('./overnight.ts').OvernightRow[]; nightScores: import('./nightLog.ts').NightScore[]; watching: number; scannedLaunches: number; sweptAt: number | null }
   | { ok: false; error: string };
 export type HealthResponse = { ok: true; sources: HealthRow[] } | { ok: false; error: string };
 

@@ -26,6 +26,11 @@ export interface AuditData {
   status: SourceStatus;
   /** LP status as attested by the auditor. */
   lpStatus: LpStatus | null;
+  /** Share of the money in ALL its pools that is burned or locked. */
+  lpLockedPct: number | null;
+  lpPoolsUsd: number | null;
+  /** When the first lock runs out (ms). */
+  lpUnlockAt: number | null;
   /** Auditor's own risk annotations, verbatim. */
   externalFlags: string[];
   /** Holder concentration from the auditor's top-holder list (pools excluded). */
@@ -43,6 +48,9 @@ export interface AuditAdapter {
 export const EMPTY_AUDIT: AuditData = {
   status: 'unavailable',
   lpStatus: null,
+  lpLockedPct: null,
+  lpPoolsUsd: null,
+  lpUnlockAt: null,
   externalFlags: [],
   holders: null,
   mint: null,
@@ -70,32 +78,41 @@ export function parseRugcheckReport(json: unknown, creatorHint: string | null = 
     }
   }
 
-  /* LP lock: the deepest market's figure; the summary's top-level one as fallback. */
+  /* Locked money, over all pools together. Reading only the pool with the most
+     LOCKED money hid open pools: 11 of 66 live coins (26 December 2026) read
+     "locked" with a real part open, one of them (KEKIUS) its biggest pool. */
   const markets = pick(json, ['markets']);
   let lockedPct: number | null = null;
+  let poolsUsd = 0;
+  let lockedUsd = 0;
   const vaults = new Set<string>();
   if (Array.isArray(markets)) {
-    let bestLiq = -1;
     for (const m of markets) {
       for (const k of ['liquidityA', 'liquidityB', 'pubkey', 'liquidityAAccount.owner', 'liquidityBAccount.owner']) {
         const v = asString(pick(m, [k]));
         if (v) vaults.add(v);
       }
       const pct = asNumber(pick(m, ['lp.lpLockedPct']));
-      const liq = asNumber(pick(m, ['lp.lpLockedUSD'])) ?? asNumber(pick(m, ['lp.quoteUSD'])) ?? 0;
-      if (pct !== null && liq > bestLiq) {
-        bestLiq = liq;
-        lockedPct = pct;
-      }
+      if (pct === null || asString(pick(m, ['marketType'])) === 'pump_fun') continue; // a bonding curve is not a pool
+      const usd = (asNumber(pick(m, ['lp.quoteUSD'])) ?? 0) + (asNumber(pick(m, ['lp.baseUSD'])) ?? 0) || (asNumber(pick(m, ['lp.lpLockedUSD'])) ?? 0);
+      lockedPct ??= pct;
+      poolsUsd += usd;
+      lockedUsd += (usd * Math.min(100, Math.max(0, pct))) / 100;
     }
+    if (poolsUsd > 0) lockedPct = (lockedUsd / poolsUsd) * 100;
   }
   lockedPct ??= asNumber(pick(json, ['lpLockedPct']));
+  const lockers = pick(json, ['lockers']);
+  const ends = (lockers && typeof lockers === 'object' ? Object.values(lockers) : []).map((l) => asNumber(pick(l, ['unlockDate']))).filter((x): x is number => x !== null && x > 0);
 
   const rugged = pick(json, ['rugged']);
 
   return {
     status: 'ok',
     lpStatus: lpStatusFromLockedPct(lockedPct),
+    lpLockedPct: lockedPct,
+    lpPoolsUsd: poolsUsd > 0 ? poolsUsd : null,
+    lpUnlockAt: ends.length ? Math.min(...ends) * 1000 : null,
     externalFlags,
     holders: parseHolders(json, vaults, creatorHint),
     mint: parseMint(json),
@@ -139,9 +156,11 @@ const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 
 function parseHolders(json: unknown, vaults: Set<string>, creatorHint: string | null): HolderInfo | null {
   const top = pick(json, ['topHolders']);
-  const totalHolders = asNumber(pick(json, ['totalHolders']));
+  // Its `totalHolders` counts every account ever opened, empty ones too. Counted
+  // on the chain for 12 coins (26 December 2026) it was 3 to 5 times too high,
+  // while Jupiter was within 1%. No number is better than that one.
   if (!Array.isArray(top) || top.length === 0) {
-    return totalHolders !== null ? { ...NO_CONCENTRATION, holderCount: totalHolders } : null;
+    return null;
   }
 
   // Accounts the auditor itself labels as pools / lockers.
@@ -174,12 +193,12 @@ function parseHolders(json: unknown, vaults: Set<string>, creatorHint: string | 
     if (pick(h, ['insider']) === true) insiderPct += pct;
     if (creator && owner === creator) devPct += pct;
   }
-  if (!sawPct) return totalHolders !== null ? { ...NO_CONCENTRATION, holderCount: totalHolders } : null;
+  if (!sawPct) return null;
 
   const ranked = [...byOwner.values()].sort((a, b) => b - a);
   const sum = (xs: number[]) => Math.min(100, xs.reduce((s, v) => s + v, 0));
   return {
-    holderCount: totalHolders,
+    holderCount: null,
     top5Pct: sum(ranked.slice(0, 5)),
     top10Pct: sum(ranked.slice(0, 10)),
     largestNonLpWalletPct: ranked.length > 0 ? Math.min(100, ranked[0]) : 0,
@@ -191,12 +210,3 @@ function parseHolders(json: unknown, vaults: Set<string>, creatorHint: string | 
   };
 }
 
-const NO_CONCENTRATION: HolderInfo = {
-  holderCount: null,
-  top5Pct: null,
-  top10Pct: null,
-  largestNonLpWalletPct: null,
-  bundledLaunchPct: null,
-  smartMoneyPct: null,
-  devHoldsPct: null,
-};

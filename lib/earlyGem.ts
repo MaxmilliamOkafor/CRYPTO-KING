@@ -15,9 +15,10 @@
  * this narrows the field, it doesn't pick winners.
  */
 
+import { crashed } from './pastRun.ts';
 import { hasOwnXAccount } from './socials.ts';
 import { EARLY_GEM } from '../config.ts';
-import { assessFlow, holderPace } from './activity.ts';
+import { crowdNote, madeUpCrowd, assessFlow, holderPace } from './activity.ts';
 import { capCurve } from './capCurve.ts';
 import { assessLiveState } from './liveState.ts';
 import type { EarlyGemResult, EarlyVerdict, GemPortfolioRow, GemSnapshot, GemStage, LongHoldPillar, RiskResult, TokenAnalysis, TrackedGem } from './types.ts';
@@ -84,11 +85,16 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   }
   const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
   if (flow.verdict === 'fake') hard(flow.note as string);
+  // Soft: a reason not to list it, not an alarm for someone who holds it.
+  const crowd = { h: a.holders?.holderCount ?? null, real: a.activity?.organicBuyers24h ?? null };
+  if (madeUpCrowd(crowd.h, crowd.real, a.identity.ageMinutes === null ? null : a.identity.ageMinutes / 60)) dq.push(crowdNote(crowd.h!, crowd.real!));
   // How far below its best this coin sits, from our own measurements.
   const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
   const span = x.history.length ? (x.now ?? Date.now()) - x.history[0].at : 0;
   const trend = span >= t.minTrendMinutes * 60_000;
-  const fromPeak = trend && peak > 0 && mcap !== null ? mcap / peak : null;
+  const best = Math.max(trend ? peak : 0, a.past?.highMcap ?? 0);
+  const fromPeak = best > 0 && mcap !== null ? Math.min(1, mcap / best) : null;
+  const fell = crashed(a.past, mcap);
   const live = assessLiveState(a.market);
   if (live.state === 'DEAD') hard(`Already rugged/dead — ${live.reasons[0] ?? 'market collapsed.'}`);
   if (live.state === 'DUMPING') dq.push(`Dumping right now — ${live.reasons[0] ?? 'falling hard.'}`); // soft
@@ -222,7 +228,8 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
     }
   } else cv.unknown.push('holder trend');
   const held = heldThroughDip(x.history);
-  if (held === null) cv.unknown.push('reaction to its first dip');
+  if (fell) cv.bad.push(`Already crashed once: ${Math.round((1 - fromPeak!) * 100)}% below its high.`);
+  else if (held === null) cv.unknown.push('reaction to its first dip');
   else if (held) {
     cv.score += 5;
     cv.good.push("Holders stayed through a 25%+ dip — they didn't panic.");
@@ -230,7 +237,7 @@ export function assessEarlyGem(a: TokenAnalysis, risk: RiskResult, x: EarlyInput
   if (fromPeak === null) cv.unknown.push('trend since first sight');
   else if (fromPeak >= 0.6) cv.score += 4;
   else if (fromPeak >= 0.4) cv.score += 1;
-  else cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below the best level we saw.`);
+  else if (!fell) cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below its high.`);
 
   /* ── Combine ─────────────────────────────────────────────────────────── */
   const parts: Array<[string, string, Acc]> = [

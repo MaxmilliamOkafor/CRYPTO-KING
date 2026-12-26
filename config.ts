@@ -314,7 +314,8 @@ export const LONG_HOLD = {
    *  (full scan + price history + holders) per sweep. Everything else gets a
    *  cheap quick screen (DexScreener, 30 coins per request). */
   radarEveryMinutes: 1, // CONSTANT: a tick every minute, panel open or not
-  radarDeepChecksPerSweep: 4, // ×60/h = 240 deep checks/hour within free API limits
+  radarDeepChecksPerSweep: 10, // stops earlier when the minute is nearly used up
+  radarBudgetMs: 40_000,
   /** Radar = YOUNG survivors at LOW caps: old/big coins already did their run.
    *  1 day = past the first-48h kill zone's worst; coins < 3 days are judged
    *  by early conviction, 3+ days by the long-hold screen. */
@@ -458,8 +459,10 @@ export const RATE_LIMITS_MS: Record<string, number> = {
    *  250ms stays under it. It drives the rug/dump checks, so it must not crawl
    *  at the 1.1s default. */
   'api.dexscreener.com': 250,
-  /** GeckoTerminal's public limit is 30 calls/min → 2s; 2.1s keeps a margin. */
-  'api.geckoterminal.com': 2100,
+  /** GeckoTerminal says 30 calls/min, but in practice refuses after about a dozen
+   *  quick ones and at 4.5s and 6s too (measured 26 December 2026). At 10s it
+   *  always answered. */
+  'api.geckoterminal.com': 10_000,
 };
 /** Per-request timeout. */
 export const FETCH_TIMEOUT_MS = 10_000;

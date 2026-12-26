@@ -31,6 +31,12 @@ export async function fetchDailyCandles(poolAddress: string, days = GECKO.histor
   return parseCandles(await fetchJson(url, undefined, { missOk: true })); // 404 = pool not indexed yet
 }
 
+/** Hourly candles since the pool opened (about 41 days fit), oldest first. */
+export async function fetchHourlyCandles(poolAddress: string): Promise<Candle[] | null> {
+  if (MOCK_MODE || !GECKO.enabled || !BASE58_RE.test(poolAddress)) return null;
+  return parseCandles(await fetchJson(`${GECKO.baseUrl}/networks/solana/pools/${poolAddress}/ohlcv/hour?aggregate=1&limit=1000&currency=usd`, undefined, { missOk: true }));
+}
+
 /** GeckoTerminal OHLCV body → candles. Shape: data.attributes.ohlcv_list = [[t,o,h,l,c,v], …] newest-first. */
 export function parseCandles(json: unknown): Candle[] | null {
   const list = pick(json, ['data.attributes.ohlcv_list']);

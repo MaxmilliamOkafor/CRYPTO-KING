@@ -157,8 +157,10 @@ var RATE_LIMITS_MS = {
    *  250ms stays under it. It drives the rug/dump checks, so it must not crawl
    *  at the 1.1s default. */
   "api.dexscreener.com": 250,
-  /** GeckoTerminal's public limit is 30 calls/min → 2s; 2.1s keeps a margin. */
-  "api.geckoterminal.com": 2100
+  /** GeckoTerminal says 30 calls/min, but in practice refuses after about a dozen
+   *  quick ones and at 4.5s and 6s too (measured 26 December 2026). At 10s it
+   *  always answered. */
+  "api.geckoterminal.com": 1e4
 };
 var FETCH_TIMEOUT_MS = 1e4;
 var CACHE_TTL_MS = 5 * 6e4;
@@ -369,6 +371,8 @@ function holderPace(holderCount, ageHours, a) {
   const added = (change) => change == null || change <= -100 ? null : holderCount - holderCount / (1 + change / 100);
   return added(a?.holderChange1h);
 }
+var madeUpCrowd = (holders, realBuyers24h, ageHours) => holders !== null && holders >= 1e3 && !!realBuyers24h && realBuyers24h / holders < 3e-3 && ageHours !== null && ageHours <= 72;
+var crowdNote = (holders, realBuyers24h) => `${holders.toLocaleString("en-US")} holders but only ${realBuyers24h} real ${realBuyers24h === 1 ? "buyer" : "buyers"} in 24h: the crowd looks bot-made.`;
 
 // lib/liveState.ts
 function assessLiveState(market, t = LIVE_STATE) {
@@ -412,6 +416,11 @@ var LIVE_STATE_META = {
   HEALTHY: { label: "no collapse detected", color: "#2e5a3c", textColor: "#c9f0d4" },
   UNKNOWN: { label: "momentum unknown", color: "#3a3f4c", textColor: "#e6e8ee" }
 };
+
+// lib/pastRun.ts
+var CRASHED_BELOW = 0.35;
+var ofHigh = (past, mcap) => past && mcap !== null ? Math.min(1, mcap / past.highMcap) : null;
+var crashed = (past, mcap) => (ofHigh(past, mcap) ?? 1) < CRASHED_BELOW;
 
 // lib/socials.ts
 var hasOwnXAccount = (url) => Boolean(url) && !/\/status\//.test(url);
@@ -480,10 +489,14 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   }
   const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
   if (flow.verdict === "fake") hard(flow.note);
+  const crowd = { h: a.holders?.holderCount ?? null, real: a.activity?.organicBuyers24h ?? null };
+  if (madeUpCrowd(crowd.h, crowd.real, a.identity.ageMinutes === null ? null : a.identity.ageMinutes / 60)) dq.push(crowdNote(crowd.h, crowd.real));
   const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
   const span = x.history.length ? (x.now ?? Date.now()) - x.history[0].at : 0;
   const trend = span >= t.minTrendMinutes * 6e4;
-  const fromPeak = trend && peak > 0 && mcap !== null ? mcap / peak : null;
+  const best = Math.max(trend ? peak : 0, a.past?.highMcap ?? 0);
+  const fromPeak = best > 0 && mcap !== null ? Math.min(1, mcap / best) : null;
+  const fell = crashed(a.past, mcap);
   const live = assessLiveState(a.market);
   if (live.state === "DEAD") hard(`Already rugged/dead \u2014 ${live.reasons[0] ?? "market collapsed."}`);
   if (live.state === "DUMPING") dq.push(`Dumping right now \u2014 ${live.reasons[0] ?? "falling hard."}`);
@@ -597,7 +610,8 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     }
   } else cv.unknown.push("holder trend");
   const held = heldThroughDip(x.history);
-  if (held === null) cv.unknown.push("reaction to its first dip");
+  if (fell) cv.bad.push(`Already crashed once: ${Math.round((1 - fromPeak) * 100)}% below its high.`);
+  else if (held === null) cv.unknown.push("reaction to its first dip");
   else if (held) {
     cv.score += 5;
     cv.good.push("Holders stayed through a 25%+ dip \u2014 they didn't panic.");
@@ -605,7 +619,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (fromPeak === null) cv.unknown.push("trend since first sight");
   else if (fromPeak >= 0.6) cv.score += 4;
   else if (fromPeak >= 0.4) cv.score += 1;
-  else cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below the best level we saw.`);
+  else if (!fell) cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below its high.`);
   const parts = [
     ["community", "Community", cm],
     ["fairLaunch", "Fair launch", fl],
@@ -686,26 +700,37 @@ function fmtAge(h) {
   return h < 1 ? `${Math.round(h * 60)} min` : h < 48 ? `${h.toFixed(1)}h` : `${Math.floor(h / 24)} days`;
 }
 
+// lib/lpStatus.ts
+var LP_LOCKED_MIN_PCT = 80;
+
 // lib/locks.ts
 var LOCK_LIMITS = { devPct: 2, walletPct: 5, top10Pct: 25, insiderPct: 10, taxBps: 0 };
 var not = (v) => v == null ? null : !v;
 var atMost = (v, max) => v == null ? null : v <= max;
 var pct = (v) => v == null ? "not known" : `${v.toFixed(1)}%`;
 var all = (...v) => v.includes(false) ? false : v.includes(null) ? null : true;
-function checkLocks(a, t = LOCK_LIMITS) {
+var LP_MIN_LOCK_DAYS = 30;
+var usd = (v) => v >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `$${(v / 1e3).toFixed(0)}k` : `$${Math.round(v)}`;
+function checkLocks(a, t = LOCK_LIMITS, now2 = Date.now()) {
   const m = a.mint;
   const h = a.holders;
   const lp = a.market?.lpStatus ?? "unknown";
   const onCurve = a.launch?.bondingCurveComplete === false;
   const age = a.identity.ageMinutes;
+  const lpPct = a.market?.lpLockedPct ?? null;
+  const ends = a.market?.lpUnlockAt ?? null;
+  const daysLeft = ends === null ? null : (ends - now2) / 864e5;
+  const endsSoon = daysLeft !== null && daysLeft < LP_MIN_LOCK_DAYS;
+  const safe = lp === "burned" || lp === "locked";
+  const poolMoney = lpPct === null ? "" : ` ${Math.floor(lpPct)}%${a.market?.lpPoolsUsd ? ` of the ${usd(a.market.lpPoolsUsd)} in its pools` : " of the money in its pools"} is burned or locked.`;
   return [
     { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up.", bad: "more coins can be made" },
     { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up.", bad: "your wallet can be frozen" },
     {
-      label: "The pool\u2019s money is locked",
-      shut: onCurve ? null : lp === "burned" || lp === "locked" ? true : lp === "unknown" ? null : false,
-      bad: "the pool can be emptied",
-      note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : lp === "burned" ? "Burned: gone for good." : lp === "locked" ? "Held by a locker. Some locks run out." : lp === "unknown" ? "Could not be checked." : "The pool can be emptied."
+      label: "Its liquidity is locked",
+      shut: onCurve ? null : safe && lpPct === null ? null : safe ? !endsSoon : lpPct !== null ? false : lp === "unknown" ? null : false,
+      bad: endsSoon ? `its liquidity lock ends in ${Math.max(0, Math.round(daysLeft))} days` : lpPct !== null ? `only ${Math.floor(lpPct)}% of its liquidity is locked (needs ${LP_LOCKED_MIN_PCT}%)` : "its liquidity can be pulled out",
+      note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : safe && lpPct === null ? "Its main pool should be burned, but nobody has counted all its pools yet." : (lp === "burned" ? "Burned: nobody can take it out." : lp === "locked" ? daysLeft === null ? "Locked, no end date found." : `Locked for ${Math.round(daysLeft)} more days.` : lpPct !== null ? "Part of it can be pulled out." : lp === "unknown" ? "Could not be checked." : "It can be pulled out.") + poolMoney
     },
     {
       label: "No trap code or sales tax",
@@ -727,15 +752,32 @@ function checkLocks(a, t = LOCK_LIMITS) {
     { label: `Has lived ${SETTLE_HOURS}+ hours`, shut: age === null ? null : settled(age / 60), note: "Nearly all coins younger than this die.", bad: `under ${SETTLE_HOURS} hours old` }
   ];
 }
-function summarizeLocks(locks) {
+var THEFT_LOCKS = 5;
+var inWords = (l) => l.shut === false ? l.bad : `not checked yet: ${l.label.charAt(0).toLowerCase()}${l.label.slice(1)}`;
+function summarizeLocks(locks, a) {
+  const theft = locks.slice(0, THEFT_LOCKS).find((l) => l.shut !== true);
   const first = locks.find((l) => l.shut === false) ?? locks.find((l) => l.shut === null) ?? null;
   return {
     shut: locks.filter((l) => l.shut === true).length,
     total: locks.length,
     open: first?.label ?? null,
-    why: first === null ? null : first.shut === false ? first.bad : `not checked yet: ${first.label.charAt(0).toLowerCase()}${first.label.slice(1)}`,
-    unsure: locks.some((l) => l.shut === null)
+    why: first === null ? null : inWords(first),
+    unsure: locks.some((l) => l.shut === null),
+    pool: { shut: locks[2].shut, pct: a?.market?.lpLockedPct ?? null, usd: a?.market?.lpPoolsUsd ?? a?.market?.liquidityEur ?? null },
+    theft: theft ? inWords(theft) : null
   };
+}
+function poolIcon(a) {
+  const shut = checkLocks(a)[2].shut;
+  const pct2 = a.market?.lpLockedPct ?? null;
+  return { s: a.launch?.bondingCurveComplete === false ? "curve" : shut === true ? "locked" : shut === false ? "open" : "unsure", pct: pct2 };
+}
+function poolIconText(i) {
+  const pct2 = i?.pct == null ? "" : ` ${Math.floor(i.pct)}%`;
+  if (i?.s === "locked") return { text: `\u{1F512}${pct2}`, title: "Liquidity locked or burned: that money cannot be pulled out. Holders can still sell.", color: "#8fe0a6" };
+  if (i?.s === "open") return { text: `\u{1F513}${pct2 || " open"}`, title: i.pct == null ? "Liquidity is NOT locked: it can be pulled out at any moment." : `Only${pct2} of the liquidity is locked: the rest can be pulled out at any moment.`, color: "#ff8589" };
+  if (i?.s === "curve") return { text: "\u26FD no pool yet", title: "Still on its bonding curve: there is no pool to lock yet.", color: "#8a91a0" };
+  return { text: "\u2754 lock", title: "Liquidity lock not confirmed yet. Treat it as open.", color: "#c9b56a" };
 }
 
 // lib/gemCriteria.ts
@@ -830,7 +872,12 @@ function gemBackgroundCheck(a, risk, quality) {
 }
 
 // lib/picks.ts
-var fullyLocked = (p) => p.locks !== null && p.locks.open === null;
+var SMALL_CAP = { maxMcapUsd: 25e4, maxAgeHours: 168 };
+var stillSmall = (p) => !p.early && p.ageHours !== null && p.ageHours <= SMALL_CAP.maxAgeHours && p.marketCapUsd !== null && p.marketCapUsd <= SMALL_CAP.maxMcapUsd;
+function belowHigh(p) {
+  const f = ofHigh(p.past, p.marketCapUsd);
+  return f === null ? "\u23F3 earlier high not known yet" : f >= 0.95 ? "at its high" : `${Math.round((1 - f) * 100)}% below its high`;
+}
 var EARLY_MAX_HOURS = 72;
 var LOW_CAP = { maxMcapUsd: 1e5, maxAgeHours: 7 * 24 };
 var timesTo = (capUsd, targetUsd = 1e6) => capUsd !== null && capUsd > 0 && capUsd < targetUsd / 1.5 ? targetUsd / capUsd : null;
@@ -848,6 +895,27 @@ function fmtPrice(v) {
 function priceTitle(v) {
   if (!(v > 0)) return "";
   return v >= 1 ? `$${v}` : `$${v.toFixed(Math.min(20, 5 - Math.floor(Math.log10(v)))).replace(/0+$/, "")}`;
+}
+
+// lib/millionaire.ts
+function payout(stake, liquidityUsd, times) {
+  const half = liquidityUsd / 2;
+  if (!(half > 0)) return 0;
+  const worth = stake * half / (half + stake) * times;
+  const pool = half * Math.sqrt(times);
+  return worth * pool / (worth + pool);
+}
+function timesForPayout(stake, liquidityUsd, target) {
+  if (!(liquidityUsd > 0) || !(stake > 0)) return null;
+  let lo = 1;
+  let hi = 1e12;
+  if (payout(stake, liquidityUsd, hi) < target) return null;
+  for (let i = 0; i < 80; i++) {
+    const mid = Math.sqrt(lo * hi);
+    if (payout(stake, liquidityUsd, mid) < target) lo = mid;
+    else hi = mid;
+  }
+  return hi;
 }
 
 // lib/kingGrade.ts
@@ -1138,6 +1206,7 @@ async function fetchJson(url, init, opts = {}) {
     };
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
+      opts.onStatus?.(res.status);
       if (!res.ok) {
         if (res.status === 404 && opts.missOk || res.status === 400 && opts.refusalOk) {
           record(host2, true, res.status);
@@ -1361,6 +1430,7 @@ var FIXTURE_NEUTRAL = {
     marketCapEur: 19e5,
     liquidityEur: 26e4,
     volume24hEur: 78e4,
+    lpLockedPct: 100,
     lpStatus: "burned",
     sellSimulation: { ok: true, slippagePct: 2 },
     priceChange1h: null,
@@ -1510,8 +1580,9 @@ function sparkSvg(v) {
   const pts = v.map((y, i) => `${(i / (v.length - 1) * 70).toFixed(1)},${(17 - (y - lo) / span * 16).toFixed(1)}`).join(" ");
   return `<svg width="56" height="18" viewBox="0 0 70 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? "#6fd08c" : "#ff8589"}" stroke-width="1.5"/></svg>`;
 }
-function factsHtml(c) {
+function factsHtml(c, lockTag2) {
   const f = [];
+  if (c.curvePct === null) f.push(lockTag2(c.address));
   if (c.holders !== null) {
     const m = c.holdersMove;
     f.push(`\u{1F465} ${c.holders.toLocaleString("en-US")}${m ? ` <span class="${m > 0 ? "lv-good" : "lv-bad"}">${m > 0 ? "+" : "\u2212"}${Math.abs(m).toLocaleString("en-US")} in ${c.overMin}m</span>` : ""}`);
@@ -1542,7 +1613,7 @@ function closedLine(closed) {
   const pnl = money.reduce((t, c) => t + c.amountUsd * (c.exitMcap / c.entryMcap - 1), 0);
   return `<div class="muted">Finished: ${known2.length} \xB7 ${known2.filter((c) => c.exitMcap > c.entryMcap).length} in profit${money.length ? ` \xB7 about ${pnl >= 0 ? "+" : "\u2212"}$${Math.abs(pnl).toFixed(0)} before fees` : ""}</div>`;
 }
-function createLivePane(getRoot, open, copy, seen) {
+function createLivePane(getRoot, open, copy, lockTag2, seen) {
   let port = null;
   const lastCap = /* @__PURE__ */ new Map();
   function paint(v) {
@@ -1613,7 +1684,7 @@ function createLivePane(getRoot, open, copy, seen) {
       set(".lv-spark", sparkSvg(c.spark));
       set(".lv-pos", posHtml(c));
       set(".lv-why", esc(c.call.reasons.length ? c.call.reasons.join(" ") : c.call.title));
-      set(".lv-facts", factsHtml(c));
+      set(".lv-facts", factsHtml(c, lockTag2));
       set(".lv-buy", c.position ? "\u270E" : "\u{1F4BC} I bought");
       r.querySelector(".lv-sold").style.display = c.position ? "" : "none";
       latest.set(c.address, c);
@@ -1914,7 +1985,7 @@ var STYLES = `
   .scan-head .t { font-weight: 700; font-size: 11.5px; letter-spacing: .04em; flex: 1; color: #cfd3dc; }
   .scan-head .rescan { color: #7aa2ff; font-size: 11px; }
   .scan-status { color: #8a91a0; font-size: 11px; margin-bottom: 6px; }
-  .scanlist { max-height: 42vh; overflow-y: auto; margin: 0 -4px; }
+  .scanlist { max-height: calc(100vh - 292px); overflow-y: auto; margin: 0 -4px; }
   .scan-item {
     display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: 8px; cursor: pointer;
   }
@@ -1930,6 +2001,8 @@ var STYLES = `
   .replica { background: #4a1d1d; color: #ff9b9b; border: 1px solid #7a2e2e; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 5px; letter-spacing: .02em; }
   .tabs { display: flex; gap: 2px; margin: -4px -4px 10px; padding: 3px; background: #10131a; border: 1px solid #262b36; border-radius: 10px; position: sticky; top: -12px; z-index: 5; }
   .tab { flex: 1 1 0; padding: 6px 2px; border-radius: 7px; font: 700 11px/1.2 system-ui, sans-serif; color: #9aa1af; background: transparent; border: 0; cursor: pointer; white-space: nowrap; }
+  .tab.wide { flex: 1 1 100%; font-size: 12px; } .tabs { flex-wrap: wrap; }
+  .pay { display: block; margin-top: 3px; font-size: 11px; color: #cfd6e4; } .pay b { color: #ffd76a; }
   .tab:hover { color: #e6e8ee; background: #1a1e27; }
   .tab.on { color: #1b1b18; background: #d4a017; }
   .tab-n { display: inline-block; min-width: 0; margin-left: 4px; padding: 0 5px; border-radius: 8px; background: rgba(0,0,0,.28); font-size: 10px; }
@@ -1937,7 +2010,7 @@ var STYLES = `
   .pane { display: none; }
   .pane.on { display: block; }
   .pane > .scan-section:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
-  .picks-status, .radar-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
+  .picks-status, .million-status, .radar-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
   .health { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 9px; margin-top: 12px; padding-top: 8px; border-top: 1px solid #2c303a; font-size: 10px; color: #8a91a0; }
   .h-title { font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #6f7686; }
   .h-item { display: inline-flex; align-items: center; gap: 4px; cursor: help; }
@@ -1970,7 +2043,7 @@ var STYLES = `
   .live-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
   .grade-legend { color: #8fb3ff; background: #171d2b; border: 1px solid #2a3550; border-radius: 6px; padding: 5px 8px; font-size: 10.5px; margin: 4px 0; line-height: 1.4; }
   .locks { margin: 8px 0; font-size: 12px; } .locks summary { cursor: pointer; } .locks ul { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; } .locks li { display: flex; gap: 5px; line-height: 1.3; } .locks li b { width: 16px; flex: none; text-align: center; } .locks li i { display: block; font-style: normal; font-size: 10.5px; color: #9aa1af; } .locks .muted { font-size: 11px; }
-  .livelist { max-height: 62vh; overflow-y: auto; margin: 0 -4px; }
+  .livelist { max-height: calc(100vh - 292px); overflow-y: auto; margin: 0 -4px; }
   .safe-toggle { display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: #8a91a0; cursor: pointer; }
   .safe-toggle input { accent-color: #2f6df6; }
   .age { color: #6b7280; font-size: 10px; font-weight: 500; }
@@ -1985,6 +2058,9 @@ var STYLES = `
   .hold { color: #9fb0c8; font-size: 10px; font-weight: 600; }
   .price { color: #6fd08c; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; padding: 0 3px; white-space: nowrap; transition: background .6s; }
   .price.up { background: #1f5a37; transition: none; } .price.down { background: #6a2323; color: #ffd0d2; transition: none; } .price.stale { color: #8a91a0; }
+  .pane .scan-head + .grade-legend { display: none; } .pane .scan-head + .grade-legend.open { display: block; }
+  .info-btn { background: none; border: 0; color: #8fb0ff; font-size: 14px; cursor: pointer; padding: 0 4px; margin-left: 4px; line-height: 1; }
+  .lock-ic { font-size: 11px; font-weight: 700; white-space: nowrap; cursor: help; }
   .head .price { font-size: 14px; }
   .new-flash { background: #2f6df6; color: #fff; font-size: 8.5px; font-weight: 800; padding: 1px 4px; border-radius: 4px; letter-spacing: .04em; animation: newpulse 1s ease-in-out infinite; }
   @keyframes newpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
@@ -2060,6 +2136,7 @@ function renderHome() {
   const onThisPage = addressFromUrl() ?? addressFromDom();
   body.innerHTML = `
     <div class="tabs">
+      <button class="tab wide" data-tab="million">\u{1F4B0} Millionaire Gems<span class="tab-n" data-n="million"></span></button>
       <button class="tab" data-tab="picks">\u{1F3C6} Picks<span class="tab-n" data-n="picks"></span></button>
       <button class="tab" data-tab="live">\u{1F4E1} Launches</button>
       <button class="tab" data-tab="radar">\u{1F3D4} Radar</button>
@@ -2069,9 +2146,16 @@ function renderHome() {
 
     <div class="pane" data-pane="picks">
       <div class="scan-head"><span class="live-dot"></span><span class="t">Early picks right now</span></div>
-      <div class="grade-legend">Coins that <b>lived through their first 12 hours</b>, passed the background check and are <b>under 3 days old</b>. Younger ones wait under \u201Cnext in line\u201D and move up if they survive. Higher % = better. Worth researching, never a buy signal.</div>
+      <div class="grade-legend">Coins that <b>lived through their first 12 hours</b>, passed the background check and are <b>under 3 days old</b>. Younger ones wait under \u201Cnext in line\u201D and move up if they survive. Higher % = better. \u{1F512} Only coins with 80%+ of their liquidity locked or burned are listed. <b>How groups like these did</b> 7 to 30 hours later, dead coins included: 12 hours to 3 days old: 74 checks, 17 higher, 1 doubled, 15 halved. 3 to 7 days and under $250k: 50 checks, 26 higher, 5 doubled, 4 halved. Worth researching, never a buy signal.</div>
       <div class="picks-status">Scanning\u2026</div>
       <div class="picks-box"></div>
+    </div>
+
+    <div class="pane" data-pane="million">
+      <div class="scan-head"><span class="live-dot"></span><span class="t">Millionaire Gems: early, tiny, liquidity locked</span></div>
+      <div class="grade-legend">Every coin here has <b>90%+ of its liquidity locked or burned</b>, is <b>12 hours to 7 days old</b>, under <b>$120k</b>, heavily traded, and passed the full check. Most of the big overnight rises we found came from this group. It is also the group that <b>halves most often</b>, so use small, equal amounts. \u{1F525} = under $60k and traded 1.5\xD7 its own cap or more: most big rises, most crashes. The payout is what the pool could really pay, not the price on the chart. Never a buy signal.</div>
+      <div class="million-status">Scanning\u2026</div>
+      <div class="million-box"></div>
     </div>
 
     <div class="pane live-section" data-pane="live">
@@ -2079,7 +2163,7 @@ function renderHome() {
         <span class="live-dot"></span>
         <span class="t">Live Solana launches \u2014 auto-scanning</span>
       </div>
-      <div class="grade-legend"><b>Higher = better on every score.</b> Every launch on Solana is recorded and re-measured as it ages; the dead ones drop out. \u23F3 = under 12 hours old: shown so you can watch it, held to a low score because nearly all of these die. \u{1F331} = <b>launch score</b> from what it has shown so far (holders, real buyers, fair spread, dev's record). \u{1F451} = <b>King Grade</b> after the full check (click a coin). Never a buy signal.</div>
+      <div class="grade-legend"><b>Higher = better on every score.</b> Every launch on Solana is recorded and re-measured as it ages; the dead ones drop out. \u{1F512} = liquidity locked, \u{1F513} = it can be pulled, \u2754 = not confirmed. \u23F3 = under 12 hours old: too new to count yet. <b>Why wait?</b> We followed 1,663 launches: of the 39 that looked alive at 5 minutes, none was higher 8 hours later, and $100 spread over them became $11. Coins that did live cost about the same at 12 hours as after their first hour, and 47% were cheapest after 12 hours. \u{1F331} = <b>launch score</b> from what it has shown so far (holders, real buyers, fair spread, dev's record). \u{1F451} = <b>King Grade</b> after the full check (click a coin). Never a buy signal.</div>
       <div class="live-controls">
         <label class="safe-toggle"><input type="checkbox" class="safe-only" /> best only</label>
         <label class="safe-toggle"><input type="checkbox" class="low-cap" /> low caps only</label>
@@ -2108,7 +2192,7 @@ function renderHome() {
     <div class="pane" data-pane="radar">
     <div class="scan-section radar-section">
       <div class="scan-head">
-        <span class="t">\u{1F3D4} Young-gem radar \u2014 early coins first, under $5M</span>
+        <span class="t">\u{1F3D4} Young-gem radar, under $5M</span>
         <button class="rescan radar-run" title="Run a scan tick now">\u21BB Scan now</button>
       </div>
       <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): coins gaining real traction, plus every launch that survives its first hours, are screened and the best get the full check. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) \u2014 higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
@@ -2139,7 +2223,18 @@ function renderHome() {
 
     <div class="health" title="Is each data source answering? Green = yes."></div>
     <div class="health-note"></div>
-    <div class="disclaimer">${esc2(DISCLAIMER)}</div>`;
+    <div class="disclaimer" title="${esc2(DISCLAIMER)}">Most meme coins go to zero. No tool catches every scam. Not financial advice.</div>`;
+  body.querySelectorAll(".pane .grade-legend").forEach((box) => {
+    const head = box.previousElementSibling;
+    if (!head?.classList.contains("scan-head")) return;
+    const b = document.createElement("button");
+    b.className = "info-btn";
+    b.textContent = "\u24D8";
+    b.title = "What does this mean?";
+    b.setAttribute("aria-expanded", "false");
+    b.addEventListener("click", () => b.setAttribute("aria-expanded", String(box.classList.toggle("open"))));
+    head.appendChild(b);
+  });
   const showTab = (name) => {
     homeTab = name;
     body.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === name));
@@ -2458,13 +2553,18 @@ var RUNNER_UP_MIN = 25;
 var WAITING_MAX = 60;
 function passesSafeFilter(r) {
   if (r.liveState === "DEAD" || r.liveState === "DUMPING") return false;
+  if (poolNow.get(r.address)?.s !== "locked") return false;
   if (r.unverified) return r.early !== null && r.early.verdict !== "REJECT" && (r.early.score ?? 0) >= EARLY_GEM.promisingScore;
   return r.grade !== null && r.grade >= LIVE_FEED.safeMinGrade && r.rugVerdict !== "HIGH";
 }
+var hoursLeft = (ageMinutes) => {
+  const m = Math.max(1, SETTLE_HOURS * 60 - ageMinutes);
+  return m >= 60 ? `${Math.floor(m / 60)}h` : `${Math.round(m)}m`;
+};
 function rowScore(r) {
   if (r.tooNew && r.early?.verdict !== "REJECT") {
     const value = r.unverified && r.early ? r.early.score : r.grade;
-    return { value, kind: "early", label: `\u23F3 ${value ?? "\u2014"}% TOO NEW`, color: TOO_NEW_META.color, text: TOO_NEW_META.textColor };
+    return { value, kind: "early", label: `\u23F3 ${value ?? "\u2014"}%${r.ageMinutes === null ? " TOO NEW" : ""}`, color: TOO_NEW_META.color, text: TOO_NEW_META.textColor };
   }
   if (r.unverified && r.early) {
     const v = r.early.verdict;
@@ -2477,6 +2577,7 @@ function rowScore(r) {
   const word = r.grade === null ? "" : r.early?.verdict === "PROMISING" && r.grade >= 45 ? "PROMISING" : gradeLabel(r.grade);
   return { value: r.grade, kind: "grade", label: r.grade === null ? "NO DATA" : `\u{1F451} ${r.grade}% ${word}`, color: gc.color, text: gc.textColor };
 }
+var fewHolders = (r) => r.holderCount !== null && r.holderCount <= 5 && (r.marketCapEur ?? 0) >= 8e3;
 function updateLiveList() {
   const list = shadow?.querySelector(".livelist");
   if (!list) return;
@@ -2493,19 +2594,24 @@ function updateLiveList() {
   let runnersUp = [];
   let waiting = [];
   let justOut = [];
+  let turnedAway = 0;
   if (liveSafeOnly) {
     const pass = rows.filter((r) => !r.insufficientData && passesSafeFilter(r));
     const ok = new Set(pass);
     runnersUp = rows.filter((r) => !ok.has(r) && !r.tooNew && !r.insufficientData && r.liveState !== "DEAD" && r.liveState !== "DUMPING" && r.rugVerdict !== "HIGH" && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN).sort((a, b) => (rowScore(b).value ?? 0) - (rowScore(a).value ?? 0)).slice(0, Math.max(0, RUNNERS_UP_MAX - pass.length));
-    justOut = [...rows].filter((r) => r.ageMinutes !== null && r.ageMinutes <= 1).sort((a, b) => (a.ageMinutes ?? 0) - (b.ageMinutes ?? 0));
-    const fresh = new Set(justOut);
-    waiting = rows.filter((r) => r.tooNew && !fresh.has(r) && r.early?.verdict !== "REJECT" && r.liveState !== "DEAD" && r.liveState !== "DUMPING" && r.rugVerdict !== "HIGH").sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0)).slice(0, WAITING_MAX);
+    const minute = rows.filter((r) => r.ageMinutes !== null && r.ageMinutes <= 1);
+    const fresh = new Set(minute);
+    justOut = minute.filter((r) => r.early?.verdict !== "REJECT" && r.liveState !== "DEAD" && r.liveState !== "DUMPING" && r.rugVerdict !== "HIGH" && !fewHolders(r) && !(r.ageMinutes >= 0.5 && (r.holderCount ?? 0) < 5)).sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0)).filter((r, i, all2) => r.symbol === null || all2.findIndex((x) => x.symbol?.toUpperCase() === r.symbol.toUpperCase()) === i);
+    turnedAway = minute.length - justOut.length;
+    waiting = rows.filter((r) => r.tooNew && !fresh.has(r) && !fewHolders(r) && r.early?.verdict !== "REJECT" && r.liveState !== "DEAD" && r.liveState !== "DUMPING" && r.rugVerdict !== "HIGH").sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0)).slice(0, WAITING_MAX);
     rows = pass;
   }
   if (rows.length + runnersUp.length + waiting.length + justOut.length === 0) {
     list.innerHTML = `<div class="scan-empty">${liveRows.length === 0 ? "Waiting for the first live results\u2026" : 'Nothing worth showing right now \u2014 most launches fail within minutes. New ones are measured every few seconds; untick "best only" to see everything.'}</div>`;
     return;
   }
+  const line = liveRows.filter((r) => r.tooNew && r.early?.raw != null && r.early.verdict !== "REJECT" && !fewHolders(r) && r.liveState !== "DEAD" && r.liveState !== "DUMPING").sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0));
+  const place = new Map(line.map((r, i) => [r.address, i + 1]));
   const rowHtml = (r) => {
     const sc = rowScore(r);
     const label = sc.label;
@@ -2518,14 +2624,14 @@ function updateLiveList() {
     const rugTag = stateTag || (r.rugVerdict === "HIGH" ? '<span class="rug-tag high">\u{1F6A9} RUG RISK</span>' : r.rugVerdict === "POSSIBLE" && !r.unverified ? '<span class="rug-tag poss">\u{1F6A9} possible</span>' : "");
     return `
         <div class="scan-item${gem ? " gem" : ""}" data-addr="${esc2(r.address)}">
-          <span class="mini-badge" style="background:${bg};color:${fg}">${esc2(label)}</span>
+          <span class="mini-badge" style="background:${bg};color:${fg}"${r.tooNew && r.ageMinutes !== null ? ` title="Too new to trust: ${esc2(hoursLeft(r.ageMinutes))} until it can count"` : ""}>${esc2(label)}</span>
           <span class="si-main">
-            <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ""}${gem ? "\u{1F48E} " : ""}${r.tracked ? '<span title="Followed by the gem tracker">\u{1F331}</span> ' : ""}${esc2(sym)}${rugTag}
+            <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ""}${gem ? "\u{1F48E} " : ""}${r.tracked ? '<span title="Followed by the gem tracker">\u{1F331}</span> ' : ""}${esc2(sym)}${rugTag}${fewHolders(r) ? ` <span class="rug-tag high" title="A market cap this size with this few holders is made by the owner's own wallets">\u{1F3AD} ${r.holderCount} holders: fake</span>` : ""}${place.has(r.address) ? ` <span class="hold" title="Strongest signs so far among the coins under ${SETTLE_HOURS} hours old: holders, real buyers, fair spread, dev's record. Not a forecast.">\u{1F3C1} #${place.get(r.address)} of ${line.length} new</span>` : ""}
               <span class="age">${esc2(ageShort(r.ageMinutes))}</span>
               ${priceTag(r.address, r.priceUsd)}
               ${r.marketCapEur !== null ? `<span class="mcap">${esc2(eurShort(r.marketCapEur))}</span>` : ""}
               ${r.holderCount !== null ? `<span class="hold" title="Holders">\u{1F465} ${r.holderCount.toLocaleString("en-US")}</span>` : ""}
-              ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">\u26FD ${Math.round(r.curveProgressPct)}%</span>` : ""}
+              ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">${Math.round(r.curveProgressPct)}% to a pool</span>` : ""}
               ${r.narratives.length > 0 ? `<span class="ntag" title="Narrative tag \u2014 informational only, scammers ride trends too">${esc2(r.narratives.slice(0, 2).join("\xB7"))}</span>` : ""}
               </span>
             <span class="si-reason">${esc2(reason)}</span>
@@ -2535,7 +2641,7 @@ function updateLiveList() {
         </div>`;
   };
   const section = (title, items) => items.length ? `<div class="divider">${title}</div>${items.map(rowHtml).join("")}` : "";
-  list.innerHTML = liveSafeOnly ? (rows.length ? section(`\u2705 Lived ${SETTLE_HOURS}+ hours and passing (${rows.length})`, rows) : `<div class="divider">\u2705 Nothing that has lived ${SETTLE_HOURS}+ hours passes right now</div>`) + section("Old enough, but not passing yet", runnersUp) + section(`\u{1F195} Dropped in the last minute (${justOut.length}): watch only`, justOut) + section(`\u23F3 Too new to trust, most promising first (${waiting.length}): 95 in 100 this young are down 80%+ by the next day. Dumps can't be seen coming here: 7 in 10 had already lost half by the first price that showed a drop`, waiting) : rows.map(rowHtml).join("");
+  list.innerHTML = liveSafeOnly ? (rows.length ? section(`\u2705 Lived ${SETTLE_HOURS}+ hours and passing (${rows.length})`, rows) : `<div class="divider">\u2705 Nothing that has lived ${SETTLE_HOURS}+ hours passes right now</div>`) + section("Old enough, but not passing yet", runnersUp) + section(`\u{1F195} Dropped in the last minute (${justOut.length}) \xB7 watch only${turnedAway ? ` \xB7 ${turnedAway} failed or copies hidden` : ""}`, justOut) + section(`\u23F3 Too new to trust, strongest first (${waiting.length}) \xB7 95 in 100 this young lose 80%+ in a day`, waiting) : rows.map(rowHtml).join("");
   wireRowHandlers(list);
 }
 var radarTimer = null;
@@ -2554,6 +2660,7 @@ var livePane = createLivePane(
   () => view === "home" && !collapsed ? shadow?.querySelector('[data-pane="holds"]') ?? null : null,
   (address) => void analyze(address, true),
   copyToClipboard,
+  lockTag,
   (v) => {
     if (!v.live) return;
     const got = Object.fromEntries(v.coins.flatMap((x) => x.priceUsd === null ? [] : [[x.address, { p: x.priceUsd, at: Date.now() }]]));
@@ -2570,10 +2677,25 @@ function setTabCount(name, n) {
   if (el) el.textContent = n > 0 ? String(n) : "";
 }
 var priceNow = /* @__PURE__ */ new Map();
-function priceTag(address, known2 = null) {
+var poolNow = /* @__PURE__ */ new Map();
+function lockTag(address) {
+  const i = poolIconText(poolNow.get(address));
+  return `<span class="lock-ic" data-lock="${esc2(address)}" style="color:${i.color}" title="${esc2(i.title)}">${i.text}</span>`;
+}
+function takePools(got) {
+  for (const [a, v] of Object.entries(got)) poolNow.set(a, v);
+  shadow?.querySelectorAll("[data-lock]").forEach((el) => {
+    if (!(el.dataset.lock in got)) return;
+    const i = poolIconText(poolNow.get(el.dataset.lock));
+    el.textContent = i.text;
+    el.title = i.title;
+    el.style.color = i.color;
+  });
+}
+function priceTag(address, known2 = null, lock = true) {
   if (known2 !== null && known2 > 0 && !priceNow.has(address)) priceNow.set(address, { p: known2, at: 0 });
   const v = priceNow.get(address);
-  return `<span class="price" data-price="${esc2(address)}"${v ? ` title="${esc2(priceTitle(v.p))}"` : ""}>${v ? esc2(fmtPrice(v.p)) : "$\u2026"}</span>`;
+  return `<span class="price" data-price="${esc2(address)}"${v ? ` title="${esc2(priceTitle(v.p))}"` : ""}>${v ? esc2(fmtPrice(v.p)) : "$\u2026"}</span>${lock ? ` ${lockTag(address)}` : ""}`;
 }
 function takeKnown(got) {
   for (const [a, v] of Object.entries(got)) if (v.at > (priceNow.get(a)?.at ?? -1)) priceNow.set(a, v);
@@ -2605,10 +2727,10 @@ var askingPrices = false;
 var askedAt = /* @__PURE__ */ new Map();
 function refreshPrices() {
   if (!shadow || collapsed || document.hidden || askingPrices) return;
-  const on = [...shadow.querySelectorAll("[data-price]")].filter((el) => el.offsetParent !== null);
+  const on = [...shadow.querySelectorAll("[data-price], [data-lock]")].filter((el) => el.offsetParent !== null);
   const every = view === "home" && homeTab === "holds" ? PRICES.droppedEveryMs : PRICES.everyMs * 0.75;
-  const due = (a) => Date.now() - Math.max(priceNow.get(a)?.at ?? 0, askedAt.get(a) ?? 0) > every;
-  const want = [...new Set(on.map((el) => el.dataset.price))].filter(due).slice(0, PRICES.maxCoins);
+  const due = (a) => Date.now() - Math.max(priceNow.get(a)?.at ?? 0, askedAt.get(a) ?? 0) > every || !poolNow.has(a) && Date.now() - (askedAt.get(a) ?? 0) > PRICES.everyMs;
+  const want = [...new Set(on.map((el) => el.dataset.price ?? el.dataset.lock))].filter(due).slice(0, PRICES.maxCoins);
   if (want.length === 0) return;
   askingPrices = true;
   want.forEach((a) => askedAt.set(a, Date.now()));
@@ -2616,6 +2738,7 @@ function refreshPrices() {
     askingPrices = false;
     if (chrome.runtime.lastError || !res?.ok) return;
     takePrices(res.prices, want);
+    takePools(res.pools);
   });
 }
 setInterval(refreshPrices, PRICES.everyMs);
@@ -2652,7 +2775,7 @@ function wireFolds(box) {
 }
 function nextHtml(rows) {
   if (rows.length === 0) return "";
-  return `<div class="divider">\u23F3 <b>Next in line: 3 to 12 hours old</b> (${rows.length}). They pass everything except age. Watch, don't rush: of the 7 we followed this young, 4 had lost half or more a day later.</div>` + rows.map((r) => {
+  return `<div class="divider">\u23F3 <b>Next in line: 1 to 12 hours</b> (${rows.length}) \xB7 watch only: in our test 0 of 9 rose, 5 halved</div>` + rows.map((r) => {
     const left = Math.max(1, Math.ceil(SETTLE_HOURS - r.ageHours));
     return `<div class="scan-item" data-addr="${esc2(r.address)}">
           <span class="mini-badge" style="background:#2c3340;color:#cfd6e4" title="Can become a pick in about ${left} hours">\u23F3 ${r.ageHours.toFixed(0)}h</span>
@@ -2662,6 +2785,75 @@ function nextHtml(rows) {
           <button class="copy" data-copy="${esc2(r.address)}" title="Copy token address">\u29C9</button>
         </div>`;
   }).join("");
+}
+function poolTag(p) {
+  const l = p.locks?.pool;
+  if (!l || l.shut !== true) return ' <span class="lh-tier lh-long" style="background:#4a1f1f;color:#ffd0d0">\u{1F513} liquidity not confirmed locked</span>';
+  const money = l.usd !== null && l.usd > 0 ? ` of ${eurShort(l.usd)}` : "";
+  return ` <span class="lh-tier lh-long" style="background:#173a26;color:#9ff0bd" title="Locked or burned: that share of the money in its pools cannot be pulled out. Holders can still sell.">\u{1F512} ${l.pct === null ? "liquidity burned" : `${Math.floor(l.pct)}%${money} liquidity locked`}</span>`;
+}
+function pickHtml(p, extra = "") {
+  const gc = gradeColors(p.score);
+  const v = p.verdict;
+  const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v] : EARLY_VERDICT_META[v];
+  const age = p.ageHours === null ? null : p.ageHours < 1 ? `${Math.max(1, Math.round(p.ageHours * 60))}m old` : p.ageHours < 48 ? `${Math.round(p.ageHours)}h old` : `${Math.floor(p.ageHours / 24)}d old`;
+  const meta = [
+    p.marketCapUsd !== null ? eurShort(p.marketCapUsd) : null,
+    age,
+    belowHigh(p),
+    p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}\xD7 since spotted` : null,
+    p.early && timesTo(p.marketCapUsd) !== null ? `$1M would be ${Math.round(timesTo(p.marketCapUsd))}\xD7` : null
+  ].filter(Boolean).join(" \xB7 ");
+  return `
+          <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc2(p.address)}">
+            <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? "\u2014" : `${p.score}%`}</span>
+            <span class="si-main">
+              <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc2(p.symbol ?? short(p.address))} ${priceTag(p.address, null, false)}
+${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
+                ${p.deepChecked ? "" : '<span class="lh-tier" style="background:#232833;color:#c9b56a" title="Launch score only: click to run the full check">\u{1F331} not fully checked</span>'}${poolTag(p)}${p.locks ? ` <span class="lh-tier lh-long" style="background:#232833;color:${p.locks.open ? "#c9b56a" : "#8fe0a6"}" title="${esc2(p.locks.open ? `Not confirmed: ${p.locks.open}` : "Every rug route checked is shut")}">${p.locks.open ? "\u{1F513}" : "\u2705"} ${p.locks.shut}/${p.locks.total} checks${p.locks.open ? ` \xB7 ${esc2(p.locks.why ?? p.locks.open)}` : ""}</span>` : ""}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">\u{1F465} name used by ${p.sameName} other${p.sameName === 1 ? "" : "s"}</span>` : ""}</span>
+              <span class="si-reason">${esc2(meta)}${meta && p.headline ? " \xB7 " : ""}${esc2(p.headline ?? "")}</span>${extra}
+            </span>
+            ${p.source === "tracked" ? "" : `<button class="copy follow" data-follow="${esc2(p.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>`}
+            <button class="copy" data-copy="${esc2(p.address)}" title="Copy token address">\u29C9</button>
+          </div>`;
+}
+var STAKE = 100;
+var poolUsd = (p) => p.locks?.pool?.usd ?? p.liquidityUsd ?? 0;
+var dollars = (v) => `$${Math.round(v).toLocaleString("en-US")}`;
+function payHtml(p) {
+  const liq = poolUsd(p);
+  if (!(liq > 0)) return "";
+  return `<span class="pay" title="Sales are paid out of the pool, which grows slower than the price. Before fees, and less if others sell first.">$${STAKE} would pay out about <b>${dollars(payout(STAKE, liq, 10))}</b> at 10\xD7, <b>${dollars(payout(STAKE, liq, 100))}</b> at 100\xD7</span>`;
+}
+function renderMillion(res) {
+  const box = shadow?.querySelector(".million-box");
+  const status = shadow?.querySelector(".million-status");
+  if (!box || !status) return;
+  const { rows, near, scores } = res.million;
+  setTabCount("million", rows.length);
+  status.textContent = `\u{1F440} ${res.watching.toLocaleString("en-US")} young coins + ${res.scannedLaunches} launches watched \xB7 \u{1F4B0} ${rows.length} on the list right now`;
+  const tag = (p) => `<span class="pay">${p.hot ? "\u{1F525} " : ""}traded ${p.volumeX.toFixed(1)}\xD7 its cap in 24h</span>${payHtml(p)}`;
+  const liq = rows[0] ? poolUsd(rows[0]) : 0;
+  const need = liq > 0 ? timesForPayout(STAKE, liq, 1e6) : null;
+  box.innerHTML = `<div class="divider">\u{1F4CA} Of 50 coins like these, a day later: 6 had doubled, none 5\xD7, 10 halved. $100 in each \u2192 <b>$91</b> on average</div>` + (rows.length ? rows.map((p) => pickHtml(p, tag(p))).join("") : '<div class="scan-empty">No coin meets every rule right now. That is normal: the rules are strict. You get a pop-up the moment one does.</div>') + (need !== null ? `<div class="divider">\u{1F9EE} $${STAKE} \u2192 $1M would need ${dollars(need).slice(1)}\xD7 (${eurShort(need * (rows[0].marketCapUsd ?? 0))} cap). Best of those 50: about 4\xD7</div>` : "") + (near.length ? `<div class="divider">\u{1F50E} <b>One thing missing</b> (${near.length})</div>${near.map(
+    (n) => `<div class="scan-item" data-addr="${esc2(n.address)}"><span class="mini-badge" style="background:#2c3340;color:#cfd6e4">${n.ageHours === null ? "?" : n.ageHours < 48 ? `${Math.round(n.ageHours)}h` : `${Math.floor(n.ageHours / 24)}d`}</span>
+          <span class="si-main"><span class="si-sym">${esc2(n.symbol ?? short(n.address))} ${priceTag(n.address)}</span><span class="si-reason">${esc2([n.marketCapUsd !== null ? `${eurShort(n.marketCapUsd)} cap` : "", n.lacks].filter(Boolean).join(" \xB7 "))}</span></span>
+          <button class="copy" data-copy="${esc2(n.address)}" title="Copy token address">\u29C9</button></div>`
+  ).join("")}` : "") + nightRecordHtml(scores);
+  wireRowHandlers(box);
+  wireFollow(box);
+}
+function wireFollow(box) {
+  box.querySelectorAll(".follow").forEach(
+    (btn) => btn.addEventListener("click", () => {
+      btn.textContent = "\u2026";
+      chrome.runtime.sendMessage({ type: "TRACK_GEM", address: btn.dataset.follow ?? "" }, (r) => {
+        const ok = !chrome.runtime.lastError && r?.ok;
+        btn.textContent = ok ? "\u2713" : "\u2715";
+        btn.title = ok ? "Following: see \u26A1 My coins" : r && !r.ok ? r.error : "Could not follow it. Try again.";
+      });
+    })
+  );
 }
 function refreshPicksBox() {
   const box = shadow?.querySelector(".picks-box");
@@ -2674,50 +2866,24 @@ function refreshPicksBox() {
       return;
     }
     takeKnown(res.prices);
+    renderMillion(res);
     const early = res.picks.filter((p) => p.early);
-    const older = res.picks.filter((p) => !p.early);
+    const small = res.picks.filter(stillSmall);
+    const older = res.picks.filter((p) => !p.early && !stillSmall(p));
     setTabCount("picks", early.length);
     status.textContent = `\u{1F440} ${res.watching.toLocaleString("en-US")} young coins + ${res.scannedLaunches} launches watched \xB7 \u{1F331} ${early.length} early pick${early.length === 1 ? "" : "s"} right now`;
-    const pickHtml = (p) => {
-      const gc = gradeColors(p.score);
-      const v = p.verdict;
-      const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v] : EARLY_VERDICT_META[v];
-      const age = p.ageHours === null ? null : p.ageHours < 1 ? `${Math.max(1, Math.round(p.ageHours * 60))}m old` : p.ageHours < 48 ? `${Math.round(p.ageHours)}h old` : `${Math.floor(p.ageHours / 24)}d old`;
-      const meta = [
-        p.marketCapUsd !== null ? eurShort(p.marketCapUsd) : null,
-        age,
-        p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}\xD7 since spotted` : null,
-        p.early && timesTo(p.marketCapUsd) !== null ? `$1M would be ${Math.round(timesTo(p.marketCapUsd))}\xD7` : null
-      ].filter(Boolean).join(" \xB7 ");
-      return `
-          <div class="scan-item${p.tier === 1 ? " gem" : ""}" data-addr="${esc2(p.address)}">
-            <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? "\u2014" : `${p.score}%`}</span>
-            <span class="si-main">
-              <span class="si-sym">${p.source === "tracked" ? '<span title="You are tracking this coin">\u{1F4BC}</span> ' : ""}${esc2(p.symbol ?? short(p.address))} ${priceTag(p.address)}
-${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc2(m.label.replace(/^[^A-Za-z]+/, ""))}</span>` : ""}
-                ${p.deepChecked ? "" : '<span class="lh-tier" style="background:#232833;color:#c9b56a" title="Launch score only: click to run the full check">\u{1F331} not fully checked</span>'}${p.locks ? ` <span class="lh-tier lh-long" style="background:#232833;color:${p.locks.open ? "#c9b56a" : "#8fe0a6"}" title="${esc2(p.locks.open ? `Not confirmed: ${p.locks.open}` : "Every rug route checked is shut")}">${p.locks.open ? "\u{1F513}" : "\u{1F512}"} ${p.locks.shut}/${p.locks.total}${p.locks.open ? ` \xB7 ${esc2(p.locks.why ?? `not confirmed: ${p.locks.open.charAt(0).toLowerCase()}${p.locks.open.slice(1)}`)}` : ""}</span>` : ""}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">\u{1F465} name used by ${p.sameName} other${p.sameName === 1 ? "" : "s"}</span>` : ""}</span>
-              <span class="si-reason">${esc2(meta)}${meta && p.headline ? " \xB7 " : ""}${esc2(p.headline ?? "")}</span>
-            </span>
-            ${p.source === "tracked" ? "" : `<button class="copy follow" data-follow="${esc2(p.address)}" title="Follow it live under \u26A1 My coins">\u26A1</button>`}
-            <button class="copy" data-copy="${esc2(p.address)}" title="Copy token address">\u29C9</button>
-          </div>`;
-    };
-    const locked = early.filter(fullyLocked);
-    const open = early.filter((p) => !fullyLocked(p));
-    box.innerHTML = `<div class="divider">\u{1F331} <b>Early: 12 hours to 3 days old</b> (${early.length}). Of all 39 coins this age we saw one day, 14 were higher a day later, 1 had doubled and 7 had halved. Most won't make it, so keep each one small.</div>` + (early.length === 0 ? '<div class="scan-empty">None passes right now. Scanning goes on every minute, even with this closed, and you get a pop-up when a strong one passes.</div>' : "") + (locked.length ? `<div class="divider">\u{1F512} Every lock confirmed (${locked.length}): no way found to block your sale, print coins or empty the pool. The price can still fall to nothing.</div>${locked.map(pickHtml).join("")}` : "") + (open.length ? `<div class="divider">\u{1F513} Passing, but one or more locks are open or not checked yet</div>${open.map(pickHtml).join("")}` : "") + nextHtml(res.next) + fold("older", `\u{1F570} Older than 3 days (${older.length}): more likely past their best`, `<div class="divider">Of 90 coins still alive after 4+ days, 50% had already seen their highest price by day 3, and 62% by day 5.</div>${older.map(pickHtml).join("")}`, older.length > 0) + fold("night", `\u{1F319} Steadiest overnight (${res.overnight.length}): old coins, for not losing rather than growing`, overnightHtml(res.overnight, res.nightScores), true);
+    const h = res.hidden;
+    const kept = [
+      h.pool ? `${h.pool} not locked` : "",
+      h.falling ? `${h.falling} falling or bot-traded` : "",
+      h.bots ? `${h.bots} bot-made crowd` : "",
+      h.leaving ? `${h.leaving} losing holders` : ""
+    ].filter(Boolean);
+    box.innerHTML = `<div class="divider">\u{1F512} 80%+ locked only${kept.length ? ` \xB7 hidden: ${kept.join(", ")}` : ""}</div><div class="divider">\u{1F331} <b>Early: 12 hours to 3 days</b> (${early.length}) \xB7 in our test 17 of 74 rose, 15 halved</div>` + (early.length === 0 ? '<div class="scan-empty">None passes right now. Scanning goes on every minute, even with this closed, and you get a pop-up when a strong one passes.</div>' : early.map((p) => pickHtml(p)).join("")) + (small.length ? `<div class="divider">\u{1F48E} <b>Still small: 3 to 7 days</b> (${small.length}) \xB7 in our test 26 of 50 rose, 4 halved</div>${small.map((p) => pickHtml(p)).join("")}` : "") + nextHtml(res.next) + fold("crashed", `\u{1F4C9} Already crashed once (${res.crashed.length}): 65%+ below their high`, `<div class="divider">Kept apart because the early gains are gone. To be fair to them: in our test, 16 of 41 coins this far down were higher later, about as many as the rest.</div>${res.crashed.map((p) => pickHtml(p)).join("")}`, res.crashed.length > 0) + fold("older", `\u{1F570} Older or bigger (${older.length})`, older.map((p) => pickHtml(p)).join(""), older.length > 0) + fold("night", `\u{1F319} Steadiest overnight (${res.overnight.length}): old coins, for not losing rather than growing`, overnightHtml(res.overnight, res.nightScores), true);
     wireFolds(box);
     refreshPrices();
     wireRowHandlers(box);
-    box.querySelectorAll(".follow").forEach(
-      (btn) => btn.addEventListener("click", () => {
-        btn.textContent = "\u2026";
-        chrome.runtime.sendMessage({ type: "TRACK_GEM", address: btn.dataset.follow ?? "" }, (r) => {
-          const ok = !chrome.runtime.lastError && r?.ok;
-          btn.textContent = ok ? "\u2713" : "\u2715";
-          btn.title = ok ? "Following: see \u26A1 My coins" : r && !r.ok ? r.error : "Could not follow it. Try again.";
-        });
-      })
-    );
+    wireFollow(box);
   });
 }
 function refreshHealth() {
@@ -2850,7 +3016,7 @@ function renderTwins(el, a) {
 }
 function locksHtml(a) {
   const locks = checkLocks(a);
-  const s = summarizeLocks(locks);
+  const s = summarizeLocks(locks, a);
   const mark = (v) => v === true ? '<b style="color:#8fe0a6">\u{1F512}</b>' : v === false ? '<b style="color:#ff8f8f">\u2717</b>' : '<b style="color:#c9b56a">?</b>';
   return `<details class="locks"${s.open ? " open" : ""}><summary>${s.open ? "\u{1F513}" : "\u{1F512}"} <b>${s.shut} of ${s.total} locks confirmed</b>${s.open ? "" : ": no known way for its makers to take your money"}</summary>
     <ul>${locks.map((l) => `<li title="${esc2(l.note)}">${mark(l.shut)} <span>${esc2(l.label)}${l.shut === true ? "" : `<i>${esc2(l.note)}</i>`}</span></li>`).join("")}</ul>
@@ -2861,8 +3027,8 @@ function sidePoolHtml(a) {
   const here = pair ? pairState.get(pair)?.liquidityUsd ?? null : null;
   const main = a.market?.liquidityEur ?? null;
   if (here === null || main === null || here >= main * 0.05) return "";
-  const usd = (n) => `$${Math.round(n).toLocaleString("en-US")}`;
-  return `<div class="rug-banner" style="background:#5a4a12;color:#ffeeb0"><b>\u26A0 This page shows a side pool with only ${usd(here)} in it</b><span>The coin's main pool holds ${usd(main)}. The chart and price here can be far off. The checks below use the main pool.</span></div>`;
+  const usd2 = (n) => `$${Math.round(n).toLocaleString("en-US")}`;
+  return `<div class="rug-banner" style="background:#5a4a12;color:#ffeeb0"><b>\u26A0 This page shows a side pool with only ${usd2(here)} in it</b><span>The coin's main pool holds ${usd2(main)}. The chart and price here can be far off. The checks below use the main pool.</span></div>`;
 }
 function pillarsHtml(pillars, disqualifiers) {
   const dq = disqualifiers.length ? `<h4>\u26D4 Disqualified</h4><ul>${disqualifiers.map((d) => `<li><span class="pts bad">\u2717</span><span>${esc2(d)}</span></li>`).join("")}</ul>` : "";
@@ -3009,6 +3175,7 @@ function stateRank(s) {
   return s === "DEAD" ? 3 : s === "DUMPING" ? 2 : s === "UNKNOWN" ? 1 : 0;
 }
 function eurShort(v) {
+  if (v >= 1e9) return `$${(v / 1e9).toFixed(1)}B`;
   if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
   if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}k`;
   return `$${v.toFixed(0)}`;
@@ -3146,8 +3313,9 @@ function pumpInlineQueue() {
           insufficient: res.risk.insufficientData,
           // Same rule as the feed: only a full check knows the largest wallet.
           unverified: res.analysis.holders?.largestNonLpWalletPct == null || res.analysis.market === null,
+          pool: poolIcon(res.analysis).s,
           early: launchScore(res.analysis, res.risk)
-        } : { score: 0, signal: "NEUTRAL", topReason: null, quality: null, grade: null, tooNew: null, rugVerdict: "UNVERIFIED", insufficient: true, unverified: true, early: null }
+        } : { score: 0, signal: "NEUTRAL", topReason: null, quality: null, grade: null, tooNew: null, pool: "unsure", rugVerdict: "UNVERIFIED", insufficient: true, unverified: true, early: null }
       );
       paintBadges(mint);
     }).finally(() => {
@@ -3169,12 +3337,13 @@ function paintBadges(mint) {
   const bg = result.insufficient ? "#3a3f4c" : wait ? TOO_NEW_META.color : em ? em.color : gc.color;
   const fg = result.insufficient ? "#e6e8ee" : wait ? TOO_NEW_META.textColor : em ? em.textColor : gc.textColor;
   const tip = result.insufficient ? "CRYPTO-KING: not enough data \u2014 click for details" : wait ? `CRYPTO-KING \u23F3 TOO NEW: ${wait.headline}` : useEarly ? `CRYPTO-KING \u{1F331} launch score ${result.early.score ?? "?"}% (${EARLY_VERDICT_META[result.early.verdict].label}) \u2014 ${result.early.headline ?? "first-minute signals"}. Holders/LP not fully verified yet \u2014 click for the full audit.` : `CRYPTO-KING: ${result.rugVerdict === "HIGH" ? "\u{1F6A9} RUG POTENTIAL HIGH \xB7 " : result.rugVerdict === "POSSIBLE" ? "\u{1F6A9} rug possible \xB7 " : ""}King Grade ${result.grade}% (${gradeLabel(result.grade)}) \xB7 safety ${100 - result.score}/100${result.quality !== null ? ` \xB7 quality ${result.quality}/100` : ""}${result.unverified ? " \u2014 holders/LP not verified yet, grade capped" : ""}${result.topReason ? ` \u2014 top risk: ${result.topReason}` : ""} \xB7 click for full breakdown`;
+  const lock = result.pool === "locked" ? " \u{1F512}" : result.pool === "open" ? " \u{1F513}" : "";
   for (const el of els) {
     if (!el.isConnected) {
       els.delete(el);
       continue;
     }
-    el.textContent = label;
+    el.textContent = label + lock;
     el.style.background = bg;
     el.style.color = fg;
     el.title = tip;

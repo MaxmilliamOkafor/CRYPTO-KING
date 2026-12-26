@@ -23,11 +23,12 @@
 
 import { DISCLAIMER, EARLY_GEM, EXIT_REALITY, INLINE_BADGES, LIVE_FEED, MOCK_MODE, PRICES } from '../config.ts';
 import { gemBackgroundCheck } from '../lib/gemCriteria.ts';
-import { checkLocks, summarizeLocks } from '../lib/locks.ts';
-import { EARLY_MAX_HOURS, fullyLocked, timesTo, type NextRow, type PickRow } from '../lib/picks.ts';
+import { checkLocks, summarizeLocks, poolIcon, poolIconText, type PoolIcon } from '../lib/locks.ts';
+import { belowHigh, EARLY_MAX_HOURS, stillSmall, timesTo, type NextRow, type PickRow } from '../lib/picks.ts';
 import type { OvernightRow } from '../lib/overnight.ts';
 import type { NightScore } from '../lib/nightLog.ts';
 import { fmtPrice, priceTitle } from '../lib/price.ts';
+import { payout, timesForPayout, type MillionRow } from '../lib/millionaire.ts';
 import { SETTLE_HOURS, TOO_NEW_META, type Youth } from '../lib/youth.ts';
 import { computeKingGrade, gradeBlurb, gradeColors, gradeLabel } from '../lib/kingGrade.ts';
 import { assessEarlyGem, EARLY_VERDICT_META, GEM_STAGE_META } from '../lib/earlyGem.ts';
@@ -56,6 +57,7 @@ import type {
   LongHoldResult,
   PicksResponse,
   KnownPrices,
+  PoolIcons,
   PricesResponse,
   RadarRow,
   RadarResponse,
@@ -365,7 +367,7 @@ const STYLES = `
   .scan-head .t { font-weight: 700; font-size: 11.5px; letter-spacing: .04em; flex: 1; color: #cfd3dc; }
   .scan-head .rescan { color: #7aa2ff; font-size: 11px; }
   .scan-status { color: #8a91a0; font-size: 11px; margin-bottom: 6px; }
-  .scanlist { max-height: 42vh; overflow-y: auto; margin: 0 -4px; }
+  .scanlist { max-height: calc(100vh - 292px); overflow-y: auto; margin: 0 -4px; }
   .scan-item {
     display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: 8px; cursor: pointer;
   }
@@ -381,6 +383,8 @@ const STYLES = `
   .replica { background: #4a1d1d; color: #ff9b9b; border: 1px solid #7a2e2e; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 5px; letter-spacing: .02em; }
   .tabs { display: flex; gap: 2px; margin: -4px -4px 10px; padding: 3px; background: #10131a; border: 1px solid #262b36; border-radius: 10px; position: sticky; top: -12px; z-index: 5; }
   .tab { flex: 1 1 0; padding: 6px 2px; border-radius: 7px; font: 700 11px/1.2 system-ui, sans-serif; color: #9aa1af; background: transparent; border: 0; cursor: pointer; white-space: nowrap; }
+  .tab.wide { flex: 1 1 100%; font-size: 12px; } .tabs { flex-wrap: wrap; }
+  .pay { display: block; margin-top: 3px; font-size: 11px; color: #cfd6e4; } .pay b { color: #ffd76a; }
   .tab:hover { color: #e6e8ee; background: #1a1e27; }
   .tab.on { color: #1b1b18; background: #d4a017; }
   .tab-n { display: inline-block; min-width: 0; margin-left: 4px; padding: 0 5px; border-radius: 8px; background: rgba(0,0,0,.28); font-size: 10px; }
@@ -388,7 +392,7 @@ const STYLES = `
   .pane { display: none; }
   .pane.on { display: block; }
   .pane > .scan-section:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
-  .picks-status, .radar-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
+  .picks-status, .million-status, .radar-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
   .health { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 9px; margin-top: 12px; padding-top: 8px; border-top: 1px solid #2c303a; font-size: 10px; color: #8a91a0; }
   .h-title { font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #6f7686; }
   .h-item { display: inline-flex; align-items: center; gap: 4px; cursor: help; }
@@ -421,7 +425,7 @@ const STYLES = `
   .live-status { color: #9aa1af; font-size: 11px; margin: 4px 0 6px; }
   .grade-legend { color: #8fb3ff; background: #171d2b; border: 1px solid #2a3550; border-radius: 6px; padding: 5px 8px; font-size: 10.5px; margin: 4px 0; line-height: 1.4; }
   .locks { margin: 8px 0; font-size: 12px; } .locks summary { cursor: pointer; } .locks ul { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; } .locks li { display: flex; gap: 5px; line-height: 1.3; } .locks li b { width: 16px; flex: none; text-align: center; } .locks li i { display: block; font-style: normal; font-size: 10.5px; color: #9aa1af; } .locks .muted { font-size: 11px; }
-  .livelist { max-height: 62vh; overflow-y: auto; margin: 0 -4px; }
+  .livelist { max-height: calc(100vh - 292px); overflow-y: auto; margin: 0 -4px; }
   .safe-toggle { display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: #8a91a0; cursor: pointer; }
   .safe-toggle input { accent-color: #2f6df6; }
   .age { color: #6b7280; font-size: 10px; font-weight: 500; }
@@ -436,6 +440,9 @@ const STYLES = `
   .hold { color: #9fb0c8; font-size: 10px; font-weight: 600; }
   .price { color: #6fd08c; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; padding: 0 3px; white-space: nowrap; transition: background .6s; }
   .price.up { background: #1f5a37; transition: none; } .price.down { background: #6a2323; color: #ffd0d2; transition: none; } .price.stale { color: #8a91a0; }
+  .pane .scan-head + .grade-legend { display: none; } .pane .scan-head + .grade-legend.open { display: block; }
+  .info-btn { background: none; border: 0; color: #8fb0ff; font-size: 14px; cursor: pointer; padding: 0 4px; margin-left: 4px; line-height: 1; }
+  .lock-ic { font-size: 11px; font-weight: 700; white-space: nowrap; cursor: help; }
   .head .price { font-size: 14px; }
   .new-flash { background: #2f6df6; color: #fff; font-size: 8.5px; font-weight: 800; padding: 1px 4px; border-radius: 4px; letter-spacing: .04em; animation: newpulse 1s ease-in-out infinite; }
   @keyframes newpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
@@ -521,6 +528,7 @@ function renderHome(): void {
   const onThisPage = addressFromUrl() ?? addressFromDom();
   body.innerHTML = `
     <div class="tabs">
+      <button class="tab wide" data-tab="million">💰 Millionaire Gems<span class="tab-n" data-n="million"></span></button>
       <button class="tab" data-tab="picks">🏆 Picks<span class="tab-n" data-n="picks"></span></button>
       <button class="tab" data-tab="live">📡 Launches</button>
       <button class="tab" data-tab="radar">🏔 Radar</button>
@@ -530,9 +538,16 @@ function renderHome(): void {
 
     <div class="pane" data-pane="picks">
       <div class="scan-head"><span class="live-dot"></span><span class="t">Early picks right now</span></div>
-      <div class="grade-legend">Coins that <b>lived through their first 12 hours</b>, passed the background check and are <b>under 3 days old</b>. Younger ones wait under “next in line” and move up if they survive. Higher % = better. Worth researching, never a buy signal.</div>
+      <div class="grade-legend">Coins that <b>lived through their first 12 hours</b>, passed the background check and are <b>under 3 days old</b>. Younger ones wait under “next in line” and move up if they survive. Higher % = better. 🔒 Only coins with 80%+ of their liquidity locked or burned are listed. <b>How groups like these did</b> 7 to 30 hours later, dead coins included: 12 hours to 3 days old: 74 checks, 17 higher, 1 doubled, 15 halved. 3 to 7 days and under $250k: 50 checks, 26 higher, 5 doubled, 4 halved. Worth researching, never a buy signal.</div>
       <div class="picks-status">Scanning…</div>
       <div class="picks-box"></div>
+    </div>
+
+    <div class="pane" data-pane="million">
+      <div class="scan-head"><span class="live-dot"></span><span class="t">Millionaire Gems: early, tiny, liquidity locked</span></div>
+      <div class="grade-legend">Every coin here has <b>90%+ of its liquidity locked or burned</b>, is <b>12 hours to 7 days old</b>, under <b>$120k</b>, heavily traded, and passed the full check. Most of the big overnight rises we found came from this group. It is also the group that <b>halves most often</b>, so use small, equal amounts. 🔥 = under $60k and traded 1.5× its own cap or more: most big rises, most crashes. The payout is what the pool could really pay, not the price on the chart. Never a buy signal.</div>
+      <div class="million-status">Scanning…</div>
+      <div class="million-box"></div>
     </div>
 
     <div class="pane live-section" data-pane="live">
@@ -540,7 +555,7 @@ function renderHome(): void {
         <span class="live-dot"></span>
         <span class="t">Live Solana launches — auto-scanning</span>
       </div>
-      <div class="grade-legend"><b>Higher = better on every score.</b> Every launch on Solana is recorded and re-measured as it ages; the dead ones drop out. ⏳ = under 12 hours old: shown so you can watch it, held to a low score because nearly all of these die. 🌱 = <b>launch score</b> from what it has shown so far (holders, real buyers, fair spread, dev's record). 👑 = <b>King Grade</b> after the full check (click a coin). Never a buy signal.</div>
+      <div class="grade-legend"><b>Higher = better on every score.</b> Every launch on Solana is recorded and re-measured as it ages; the dead ones drop out. 🔒 = liquidity locked, 🔓 = it can be pulled, ❔ = not confirmed. ⏳ = under 12 hours old: too new to count yet. <b>Why wait?</b> We followed 1,663 launches: of the 39 that looked alive at 5 minutes, none was higher 8 hours later, and $100 spread over them became $11. Coins that did live cost about the same at 12 hours as after their first hour, and 47% were cheapest after 12 hours. 🌱 = <b>launch score</b> from what it has shown so far (holders, real buyers, fair spread, dev's record). 👑 = <b>King Grade</b> after the full check (click a coin). Never a buy signal.</div>
       <div class="live-controls">
         <label class="safe-toggle"><input type="checkbox" class="safe-only" /> best only</label>
         <label class="safe-toggle"><input type="checkbox" class="low-cap" /> low caps only</label>
@@ -569,7 +584,7 @@ function renderHome(): void {
     <div class="pane" data-pane="radar">
     <div class="scan-section radar-section">
       <div class="scan-head">
-        <span class="t">🏔 Young-gem radar — early coins first, under $5M</span>
+        <span class="t">🏔 Young-gem radar, under $5M</span>
         <button class="rescan radar-run" title="Run a scan tick now">↻ Scan now</button>
       </div>
       <div class="grade-legend">Scans <b>continuously</b> (every minute, even with this panel closed): coins gaining real traction, plus every launch that survives its first hours, are screened and the best get the full check. Only coins that <b>pass</b> are shown. % = early conviction (&lt;3 days) or staying power (3+ days) — higher = better. ~95% of coins still die; this improves odds, never guarantees them.</div>
@@ -604,7 +619,20 @@ function renderHome(): void {
 
     <div class="health" title="Is each data source answering? Green = yes."></div>
     <div class="health-note"></div>
-    <div class="disclaimer">${esc(DISCLAIMER)}</div>`;
+    <div class="disclaimer" title="${esc(DISCLAIMER)}">Most meme coins go to zero. No tool catches every scam. Not financial advice.</div>`;
+
+  // Explanations stay behind a small ⓘ: the space belongs to the coins.
+  body.querySelectorAll<HTMLElement>('.pane .grade-legend').forEach((box) => {
+    const head = box.previousElementSibling;
+    if (!head?.classList.contains('scan-head')) return;
+    const b = document.createElement('button');
+    b.className = 'info-btn';
+    b.textContent = 'ⓘ';
+    b.title = 'What does this mean?';
+    b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', () => b.setAttribute('aria-expanded', String(box.classList.toggle('open'))));
+    head.appendChild(b);
+  });
 
   // Tabs: one thing on screen at a time (the old panel stacked six lists).
   const showTab = (name: HomeTab) => {
@@ -1020,6 +1048,7 @@ const WAITING_MAX = 60;
 
 function passesSafeFilter(r: FeedRow): boolean {
   if (r.liveState === 'DEAD' || r.liveState === 'DUMPING') return false;
+  if (poolNow.get(r.address)?.s !== 'locked') return false; // open, or not confirmed yet: it moves up once it is
   // Not fully scanned → judge by the launch score, not an audit grade that
   // missing data capped. Fully scanned → the King Grade, as before.
   if (r.unverified) return r.early !== null && r.early.verdict !== 'REJECT' && (r.early.score ?? 0) >= EARLY_GEM.promisingScore;
@@ -1028,10 +1057,15 @@ function passesSafeFilter(r: FeedRow): boolean {
 
 /** What a feed row DISPLAYS and sorts by: 🌱 launch score until the coin has
  *  been fully scanned, 👑 King Grade after. Both read higher = better. */
+const hoursLeft = (ageMinutes: number): string => {
+  const m = Math.max(1, SETTLE_HOURS * 60 - ageMinutes);
+  return m >= 60 ? `${Math.floor(m / 60)}h` : `${Math.round(m)}m`;
+};
+
 function rowScore(r: FeedRow): { value: number | null; kind: 'early' | 'grade'; label: string; color: string; text: string } {
   if (r.tooNew && r.early?.verdict !== 'REJECT') {
     const value = r.unverified && r.early ? r.early.score : r.grade;
-    return { value, kind: 'early', label: `⏳ ${value ?? '—'}% TOO NEW`, color: TOO_NEW_META.color, text: TOO_NEW_META.textColor };
+    return { value, kind: 'early', label: `⏳ ${value ?? '—'}%${r.ageMinutes === null ? ' TOO NEW' : ''}`, color: TOO_NEW_META.color, text: TOO_NEW_META.textColor };
   }
   if (r.unverified && r.early) {
     const v = r.early.verdict;
@@ -1045,6 +1079,9 @@ function rowScore(r: FeedRow): { value: number | null; kind: 'early' | 'grade'; 
   const word = r.grade === null ? '' : r.early?.verdict === 'PROMISING' && r.grade >= 45 ? 'PROMISING' : gradeLabel(r.grade);
   return { value: r.grade, kind: 'grade', label: r.grade === null ? 'NO DATA' : `👑 ${r.grade}% ${word}`, color: gc.color, text: gc.textColor };
 }
+
+/** 16 of the 17 biggest 8-hour-old coins in our test were one owner's wallets. */
+const fewHolders = (r: FeedRow): boolean => r.holderCount !== null && r.holderCount <= 5 && (r.marketCapEur ?? 0) >= 8_000;
 
 function updateLiveList(): void {
   const list = shadow?.querySelector<HTMLDivElement>('.livelist');
@@ -1072,6 +1109,7 @@ function updateLiveList(): void {
   let runnersUp: FeedRow[] = [];
   let waiting: FeedRow[] = [];
   let justOut: FeedRow[] = [];
+  let turnedAway = 0;
   if (liveSafeOnly) {
     const pass = rows.filter((r) => !r.insufficientData && passesSafeFilter(r));
     const ok = new Set(pass);
@@ -1079,10 +1117,16 @@ function updateLiveList(): void {
       .filter((r) => !ok.has(r) && !r.tooNew && !r.insufficientData && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && r.rugVerdict !== 'HIGH' && (rowScore(r).value ?? 0) >= RUNNER_UP_MIN)
       .sort((a, b) => (rowScore(b).value ?? 0) - (rowScore(a).value ?? 0))
       .slice(0, Math.max(0, RUNNERS_UP_MAX - pass.length));
-    justOut = [...rows].filter((r) => r.ageMinutes !== null && r.ageMinutes <= 1).sort((a, b) => (a.ageMinutes ?? 0) - (b.ageMinutes ?? 0));
-    const fresh = new Set(justOut);
+    const minute = rows.filter((r) => r.ageMinutes !== null && r.ageMinutes <= 1);
+    const fresh = new Set(minute);
+    justOut = minute
+      .filter((r) => r.early?.verdict !== 'REJECT' && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && r.rugVerdict !== 'HIGH' && !fewHolders(r) && !(r.ageMinutes! >= 0.5 && (r.holderCount ?? 0) < 5))
+      .sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0))
+      // Copies of one name dropped in the same minute: only the strongest.
+      .filter((r, i, all) => r.symbol === null || all.findIndex((x) => x.symbol?.toUpperCase() === r.symbol!.toUpperCase()) === i);
+    turnedAway = minute.length - justOut.length;
     waiting = rows
-      .filter((r) => r.tooNew && !fresh.has(r) && r.early?.verdict !== 'REJECT' && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && r.rugVerdict !== 'HIGH')
+      .filter((r) => r.tooNew && !fresh.has(r) && !fewHolders(r) && r.early?.verdict !== 'REJECT' && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING' && r.rugVerdict !== 'HIGH')
       .sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0))
       .slice(0, WAITING_MAX);
     rows = pass;
@@ -1096,6 +1140,12 @@ function updateLiveList(): void {
     }</div>`;
     return;
   }
+
+  // Everything this young is held to a low %, so the place in line is what tells them apart.
+  const line = liveRows
+    .filter((r) => r.tooNew && r.early?.raw != null && r.early.verdict !== 'REJECT' && !fewHolders(r) && r.liveState !== 'DEAD' && r.liveState !== 'DUMPING')
+    .sort((a, b) => (b.early?.raw ?? 0) - (a.early?.raw ?? 0));
+  const place = new Map(line.map((r, i) => [r.address, i + 1]));
 
   const rowHtml = (r: FeedRow): string => {
       const sc = rowScore(r);
@@ -1126,14 +1176,14 @@ function updateLiveList(): void {
             : '');
       return `
         <div class="scan-item${gem ? ' gem' : ''}" data-addr="${esc(r.address)}">
-          <span class="mini-badge" style="background:${bg};color:${fg}">${esc(label)}</span>
+          <span class="mini-badge" style="background:${bg};color:${fg}"${r.tooNew && r.ageMinutes !== null ? ` title="Too new to trust: ${esc(hoursLeft(r.ageMinutes))} until it can count"` : ''}>${esc(label)}</span>
           <span class="si-main">
-            <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ''}${gem ? '💎 ' : ''}${r.tracked ? '<span title="Followed by the gem tracker">🌱</span> ' : ''}${esc(sym)}${rugTag}
+            <span class="si-sym">${r.ageMinutes !== null && r.ageMinutes < 2 ? '<span class="new-flash">NEW</span> ' : ''}${gem ? '💎 ' : ''}${r.tracked ? '<span title="Followed by the gem tracker">🌱</span> ' : ''}${esc(sym)}${rugTag}${fewHolders(r) ? ` <span class="rug-tag high" title="A market cap this size with this few holders is made by the owner's own wallets">🎭 ${r.holderCount} holders: fake</span>` : ''}${place.has(r.address) ? ` <span class="hold" title="Strongest signs so far among the coins under ${SETTLE_HOURS} hours old: holders, real buyers, fair spread, dev's record. Not a forecast.">🏁 #${place.get(r.address)} of ${line.length} new</span>` : ''}
               <span class="age">${esc(ageShort(r.ageMinutes))}</span>
               ${priceTag(r.address, r.priceUsd)}
               ${r.marketCapEur !== null ? `<span class="mcap">${esc(eurShort(r.marketCapEur))}</span>` : ''}
               ${r.holderCount !== null ? `<span class="hold" title="Holders">👥 ${r.holderCount.toLocaleString('en-US')}</span>` : ''}
-              ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">⛽ ${Math.round(r.curveProgressPct)}%</span>` : ''}
+              ${r.graduated === false && r.curveProgressPct !== null ? `<span class="hold" title="Progress to graduating off the bonding curve">${Math.round(r.curveProgressPct)}% to a pool</span>` : ''}
               ${r.narratives.length > 0 ? `<span class="ntag" title="Narrative tag — informational only, scammers ride trends too">${esc(r.narratives.slice(0, 2).join('·'))}</span>` : ''}
               </span>
             <span class="si-reason">${esc(reason)}</span>
@@ -1146,8 +1196,8 @@ function updateLiveList(): void {
   list.innerHTML = liveSafeOnly
     ? (rows.length ? section(`✅ Lived ${SETTLE_HOURS}+ hours and passing (${rows.length})`, rows) : `<div class="divider">✅ Nothing that has lived ${SETTLE_HOURS}+ hours passes right now</div>`) +
       section('Old enough, but not passing yet', runnersUp) +
-      section(`🆕 Dropped in the last minute (${justOut.length}): watch only`, justOut) +
-      section(`⏳ Too new to trust, most promising first (${waiting.length}): 95 in 100 this young are down 80%+ by the next day. Dumps can't be seen coming here: 7 in 10 had already lost half by the first price that showed a drop`, waiting)
+      section(`🆕 Dropped in the last minute (${justOut.length}) · watch only${turnedAway ? ` · ${turnedAway} failed or copies hidden` : ''}`, justOut) +
+      section(`⏳ Too new to trust, strongest first (${waiting.length}) · 95 in 100 this young lose 80%+ in a day`, waiting)
     : rows.map(rowHtml).join('');
 
   wireRowHandlers(list);
@@ -1177,6 +1227,7 @@ const livePane = createLivePane(
   () => (view === 'home' && !collapsed ? (shadow?.querySelector<HTMLElement>('[data-pane="holds"]') ?? null) : null),
   (address) => void analyze(address, true),
   copyToClipboard,
+  lockTag,
   (v) => {
     if (!v.live) return;
     const got = Object.fromEntries(v.coins.flatMap((x) => (x.priceUsd === null ? [] : [[x.address, { p: x.priceUsd, at: Date.now() }]])));
@@ -1188,7 +1239,7 @@ function syncLivePane(): void {
 }
 document.addEventListener('visibilitychange', syncLivePane);
 
-type HomeTab = 'picks' | 'live' | 'radar' | 'holds' | 'scan';
+type HomeTab = 'million' | 'picks' | 'live' | 'radar' | 'holds' | 'scan';
 let homeTab: HomeTab = 'picks';
 
 function setTabCount(name: string, n: number): void {
@@ -1200,10 +1251,28 @@ function setTabCount(name: string, n: number): void {
    Any element with data-price="<address>" is kept up to date while visible. */
 const priceNow = new Map<string, { p: number; at: number }>();
 
-function priceTag(address: string, known: number | null = null): string {
+/** 🔒 / 🔓 beside every coin, on every tab. Filled in and kept up to date with the prices. */
+const poolNow = new Map<string, PoolIcon>();
+function lockTag(address: string): string {
+  const i = poolIconText(poolNow.get(address));
+  return `<span class="lock-ic" data-lock="${esc(address)}" style="color:${i.color}" title="${esc(i.title)}">${i.text}</span>`;
+}
+
+function takePools(got: PoolIcons): void {
+  for (const [a, v] of Object.entries(got)) poolNow.set(a, v);
+  shadow?.querySelectorAll<HTMLElement>('[data-lock]').forEach((el) => {
+    if (!(el.dataset.lock! in got)) return;
+    const i = poolIconText(poolNow.get(el.dataset.lock!));
+    el.textContent = i.text;
+    el.title = i.title;
+    el.style.color = i.color;
+  });
+}
+
+function priceTag(address: string, known: number | null = null, lock = true): string {
   if (known !== null && known > 0 && !priceNow.has(address)) priceNow.set(address, { p: known, at: 0 });
   const v = priceNow.get(address);
-  return `<span class="price" data-price="${esc(address)}"${v ? ` title="${esc(priceTitle(v.p))}"` : ''}>${v ? esc(fmtPrice(v.p)) : '$…'}</span>`;
+  return `<span class="price" data-price="${esc(address)}"${v ? ` title="${esc(priceTitle(v.p))}"` : ''}>${v ? esc(fmtPrice(v.p)) : '$…'}</span>${lock ? ` ${lockTag(address)}` : ''}`;
 }
 
 /** Prices that came along with a list: only used where nothing newer is known. */
@@ -1240,12 +1309,12 @@ let askingPrices = false;
 const askedAt = new Map<string, number>();
 function refreshPrices(): void {
   if (!shadow || collapsed || document.hidden || askingPrices) return;
-  const on = [...shadow.querySelectorAll<HTMLElement>('[data-price]')].filter((el) => el.offsetParent !== null);
+  const on = [...shadow.querySelectorAll<HTMLElement>('[data-price], [data-lock]')].filter((el) => el.offsetParent !== null);
   // The live board already brings a price every second for the coins it follows;
   // what is left on that tab is coins the tracker has dropped.
   const every = view === 'home' && homeTab === 'holds' ? PRICES.droppedEveryMs : PRICES.everyMs * 0.75;
-  const due = (a: string) => Date.now() - Math.max(priceNow.get(a)?.at ?? 0, askedAt.get(a) ?? 0) > every;
-  const want = [...new Set(on.map((el) => el.dataset.price!))].filter(due).slice(0, PRICES.maxCoins);
+  const due = (a: string) => Date.now() - Math.max(priceNow.get(a)?.at ?? 0, askedAt.get(a) ?? 0) > every || (!poolNow.has(a) && Date.now() - (askedAt.get(a) ?? 0) > PRICES.everyMs);
+  const want = [...new Set(on.map((el) => (el.dataset.price ?? el.dataset.lock)!))].filter(due).slice(0, PRICES.maxCoins);
   if (want.length === 0) return;
   askingPrices = true;
   want.forEach((a) => askedAt.set(a, Date.now()));
@@ -1253,6 +1322,7 @@ function refreshPrices(): void {
     askingPrices = false;
     if (chrome.runtime.lastError || !res?.ok) return;
     takePrices(res.prices, want);
+    takePools(res.pools);
   });
 }
 setInterval(refreshPrices, PRICES.everyMs);
@@ -1300,7 +1370,7 @@ function wireFolds(box: HTMLElement): void {
 function nextHtml(rows: NextRow[]): string {
   if (rows.length === 0) return '';
   return (
-    `<div class="divider">⏳ <b>Next in line: 3 to 12 hours old</b> (${rows.length}). They pass everything except age. Watch, don't rush: of the 7 we followed this young, 4 had lost half or more a day later.</div>` +
+    `<div class="divider">⏳ <b>Next in line: 1 to 12 hours</b> (${rows.length}) · watch only: in our test 0 of 9 rose, 5 halved</div>` +
     rows
       .map((r) => {
         const left = Math.max(1, Math.ceil(SETTLE_HOURS - r.ageHours));
@@ -1316,6 +1386,97 @@ function nextHtml(rows: NextRow[]): string {
   );
 }
 
+/** 🔒 The liquidity on its own, in dollars: the first thing to know about a coin. */
+function poolTag(p: PickRow): string {
+  const l = p.locks?.pool;
+  if (!l || l.shut !== true) return ' <span class="lh-tier lh-long" style="background:#4a1f1f;color:#ffd0d0">🔓 liquidity not confirmed locked</span>';
+  const money = l.usd !== null && l.usd > 0 ? ` of ${eurShort(l.usd)}` : '';
+  return ` <span class="lh-tier lh-long" style="background:#173a26;color:#9ff0bd" title="Locked or burned: that share of the money in its pools cannot be pulled out. Holders can still sell.">🔒 ${l.pct === null ? 'liquidity burned' : `${Math.floor(l.pct)}%${money} liquidity locked`}</span>`;
+}
+
+/** One coin that passed, the same wherever it is shown. */
+function pickHtml(p: PickRow, extra = ''): string {
+        const gc = gradeColors(p.score);
+        const v = p.verdict;
+        const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v as keyof typeof LONG_HOLD_TIER_META] : EARLY_VERDICT_META[v as keyof typeof EARLY_VERDICT_META];
+        const age = p.ageHours === null ? null : p.ageHours < 1 ? `${Math.max(1, Math.round(p.ageHours * 60))}m old` : p.ageHours < 48 ? `${Math.round(p.ageHours)}h old` : `${Math.floor(p.ageHours / 24)}d old`;
+        const meta = [
+          p.marketCapUsd !== null ? eurShort(p.marketCapUsd) : null,
+          age,
+          belowHigh(p),
+          p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}× since spotted` : null,
+          p.early && timesTo(p.marketCapUsd) !== null ? `$1M would be ${Math.round(timesTo(p.marketCapUsd)!)}×` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return `
+          <div class="scan-item${p.tier === 1 ? ' gem' : ''}" data-addr="${esc(p.address)}">
+            <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? '—' : `${p.score}%`}</span>
+            <span class="si-main">
+              <span class="si-sym">${p.source === 'tracked' ? '<span title="You are tracking this coin">💼</span> ' : ''}${esc(p.symbol ?? short(p.address))} ${priceTag(p.address, null, false)}
+${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc(m.label.replace(/^[^A-Za-z]+/, ''))}</span>` : ''}
+                ${p.deepChecked ? '' : '<span class="lh-tier" style="background:#232833;color:#c9b56a" title="Launch score only: click to run the full check">🌱 not fully checked</span>'}${poolTag(p)}${p.locks ? ` <span class="lh-tier lh-long" style="background:#232833;color:${p.locks.open ? '#c9b56a' : '#8fe0a6'}" title="${esc(p.locks.open ? `Not confirmed: ${p.locks.open}` : 'Every rug route checked is shut')}">${p.locks.open ? '🔓' : '✅'} ${p.locks.shut}/${p.locks.total} checks${p.locks.open ? ` · ${esc(p.locks.why ?? p.locks.open)}` : ''}</span>` : ''}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">👥 name used by ${p.sameName} other${p.sameName === 1 ? '' : 's'}</span>` : ''}</span>
+              <span class="si-reason">${esc(meta)}${meta && p.headline ? ' · ' : ''}${esc(p.headline ?? '')}</span>${extra}
+            </span>
+            ${p.source === 'tracked' ? '' : `<button class="copy follow" data-follow="${esc(p.address)}" title="Follow it live under ⚡ My coins">⚡</button>`}
+            <button class="copy" data-copy="${esc(p.address)}" title="Copy token address">⧉</button>
+          </div>`;
+}
+
+const STAKE = 100;
+/** Both sides of all its pools (RugCheck). Jupiter's figure counts one side for
+ *  some pools and two for others, which would make the payout wrong by up to 2x. */
+const poolUsd = (p: PickRow): number => p.locks?.pool?.usd ?? p.liquidityUsd ?? 0;
+const dollars = (v: number): string => `$${Math.round(v).toLocaleString('en-US')}`;
+
+/** 💰 What a sale would really pay, from the size of the pool. */
+function payHtml(p: MillionRow): string {
+  const liq = poolUsd(p);
+  if (!(liq > 0)) return '';
+  return `<span class="pay" title="Sales are paid out of the pool, which grows slower than the price. Before fees, and less if others sell first.">$${STAKE} would pay out about <b>${dollars(payout(STAKE, liq, 10))}</b> at 10×, <b>${dollars(payout(STAKE, liq, 100))}</b> at 100×</span>`;
+}
+
+function renderMillion(res: Extract<PicksResponse, { ok: true }>): void {
+  const box = shadow?.querySelector<HTMLDivElement>('.million-box');
+  const status = shadow?.querySelector<HTMLDivElement>('.million-status');
+  if (!box || !status) return;
+  const { rows, near, scores } = res.million;
+  setTabCount('million', rows.length);
+  status.textContent = `👀 ${res.watching.toLocaleString('en-US')} young coins + ${res.scannedLaunches} launches watched · 💰 ${rows.length} on the list right now`;
+  const tag = (p: MillionRow): string => `<span class="pay">${p.hot ? '🔥 ' : ''}traded ${p.volumeX.toFixed(1)}× its cap in 24h</span>${payHtml(p)}`;
+  const liq = rows[0] ? poolUsd(rows[0]) : 0;
+  const need = liq > 0 ? timesForPayout(STAKE, liq, 1_000_000) : null;
+  box.innerHTML =
+    `<div class="divider">📊 Of 50 coins like these, a day later: 6 had doubled, none 5×, 10 halved. $100 in each → <b>$91</b> on average</div>` +
+    (rows.length ? rows.map((p) => pickHtml(p, tag(p))).join('') : '<div class="scan-empty">No coin meets every rule right now. That is normal: the rules are strict. You get a pop-up the moment one does.</div>') +
+    (need !== null ? `<div class="divider">🧮 $${STAKE} → $1M would need ${dollars(need).slice(1)}× (${eurShort(need * (rows[0].marketCapUsd ?? 0))} cap). Best of those 50: about 4×</div>` : '') +
+    (near.length
+      ? `<div class="divider">🔎 <b>One thing missing</b> (${near.length})</div>${near
+          .map(
+            (n) => `<div class="scan-item" data-addr="${esc(n.address)}"><span class="mini-badge" style="background:#2c3340;color:#cfd6e4">${n.ageHours === null ? '?' : n.ageHours < 48 ? `${Math.round(n.ageHours)}h` : `${Math.floor(n.ageHours / 24)}d`}</span>
+          <span class="si-main"><span class="si-sym">${esc(n.symbol ?? short(n.address))} ${priceTag(n.address)}</span><span class="si-reason">${esc([n.marketCapUsd !== null ? `${eurShort(n.marketCapUsd)} cap` : '', n.lacks].filter(Boolean).join(' · '))}</span></span>
+          <button class="copy" data-copy="${esc(n.address)}" title="Copy token address">⧉</button></div>`,
+          )
+          .join('')}`
+      : '') +
+    nightRecordHtml(scores);
+  wireRowHandlers(box);
+  wireFollow(box);
+}
+
+function wireFollow(box: HTMLElement): void {
+    box.querySelectorAll<HTMLButtonElement>('.follow').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        btn.textContent = '…';
+        chrome.runtime.sendMessage({ type: 'TRACK_GEM', address: btn.dataset.follow ?? '' }, (r: GemsResponse | undefined) => {
+          const ok = !chrome.runtime.lastError && r?.ok;
+          btn.textContent = ok ? '✓' : '✕';
+          btn.title = ok ? 'Following: see ⚡ My coins' : r && !r.ok ? r.error : 'Could not follow it. Try again.';
+        });
+      }),
+    );
+}
+
 function refreshPicksBox(): void {
   const box = shadow?.querySelector<HTMLDivElement>('.picks-box');
   const status = shadow?.querySelector<HTMLDivElement>('.picks-status');
@@ -1327,59 +1488,32 @@ function refreshPicksBox(): void {
       return;
     }
     takeKnown(res.prices);
+    renderMillion(res);
     const early = res.picks.filter((p) => p.early);
-    const older = res.picks.filter((p) => !p.early);
+    const small = res.picks.filter(stillSmall);
+    const older = res.picks.filter((p) => !p.early && !stillSmall(p));
     setTabCount('picks', early.length);
     status.textContent = `👀 ${res.watching.toLocaleString('en-US')} young coins + ${res.scannedLaunches} launches watched · 🌱 ${early.length} early pick${early.length === 1 ? '' : 's'} right now`;
-    const pickHtml = (p: PickRow): string => {
-        const gc = gradeColors(p.score);
-        const v = p.verdict;
-        const m = v in LONG_HOLD_TIER_META ? LONG_HOLD_TIER_META[v as keyof typeof LONG_HOLD_TIER_META] : EARLY_VERDICT_META[v as keyof typeof EARLY_VERDICT_META];
-        const age = p.ageHours === null ? null : p.ageHours < 1 ? `${Math.max(1, Math.round(p.ageHours * 60))}m old` : p.ageHours < 48 ? `${Math.round(p.ageHours)}h old` : `${Math.floor(p.ageHours / 24)}d old`;
-        const meta = [
-          p.marketCapUsd !== null ? eurShort(p.marketCapUsd) : null,
-          age,
-          p.multiple !== null ? `${p.multiple >= 10 ? p.multiple.toFixed(0) : p.multiple.toFixed(1)}× since spotted` : null,
-          p.early && timesTo(p.marketCapUsd) !== null ? `$1M would be ${Math.round(timesTo(p.marketCapUsd)!)}×` : null,
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        return `
-          <div class="scan-item${p.tier === 1 ? ' gem' : ''}" data-addr="${esc(p.address)}">
-            <span class="mini-badge" style="background:${gc.color};color:${gc.textColor}">${p.score === null ? '—' : `${p.score}%`}</span>
-            <span class="si-main">
-              <span class="si-sym">${p.source === 'tracked' ? '<span title="You are tracking this coin">💼</span> ' : ''}${esc(p.symbol ?? short(p.address))} ${priceTag(p.address)}
-${m ? `<span class="lh-tier" style="background:${m.color};color:${m.textColor}">${esc(m.label.replace(/^[^A-Za-z]+/, ''))}</span>` : ''}
-                ${p.deepChecked ? '' : '<span class="lh-tier" style="background:#232833;color:#c9b56a" title="Launch score only: click to run the full check">🌱 not fully checked</span>'}${p.locks ? ` <span class="lh-tier lh-long" style="background:#232833;color:${p.locks.open ? '#c9b56a' : '#8fe0a6'}" title="${esc(p.locks.open ? `Not confirmed: ${p.locks.open}` : 'Every rug route checked is shut')}">${p.locks.open ? '🔓' : '🔒'} ${p.locks.shut}/${p.locks.total}${p.locks.open ? ` · ${esc(p.locks.why ?? `not confirmed: ${p.locks.open.charAt(0).toLowerCase()}${p.locks.open.slice(1)}`)}` : ''}</span>` : ''}${p.sameName > 0 ? ` <span class="lh-tier" style="background:#5a4a12;color:#ffeeb0" title="Recycled name. In our test, coins 12+ hours old with one halved more often: 7 of 39, against 8 of 268. Check the address.">👥 name used by ${p.sameName} other${p.sameName === 1 ? '' : 's'}</span>` : ''}</span>
-              <span class="si-reason">${esc(meta)}${meta && p.headline ? ' · ' : ''}${esc(p.headline ?? '')}</span>
-            </span>
-            ${p.source === 'tracked' ? '' : `<button class="copy follow" data-follow="${esc(p.address)}" title="Follow it live under ⚡ My coins">⚡</button>`}
-            <button class="copy" data-copy="${esc(p.address)}" title="Copy token address">⧉</button>
-          </div>`;
-    };
-    const locked = early.filter(fullyLocked);
-    const open = early.filter((p) => !fullyLocked(p));
+    const h = res.hidden;
+    const kept = [
+      h.pool ? `${h.pool} not locked` : '',
+      h.falling ? `${h.falling} falling or bot-traded` : '',
+      h.bots ? `${h.bots} bot-made crowd` : '',
+      h.leaving ? `${h.leaving} losing holders` : '',
+    ].filter(Boolean);
     box.innerHTML =
-      `<div class="divider">🌱 <b>Early: 12 hours to 3 days old</b> (${early.length}). Of all 39 coins this age we saw one day, 14 were higher a day later, 1 had doubled and 7 had halved. Most won't make it, so keep each one small.</div>` +
-      (early.length === 0 ? '<div class="scan-empty">None passes right now. Scanning goes on every minute, even with this closed, and you get a pop-up when a strong one passes.</div>' : '') +
-      (locked.length ? `<div class="divider">🔒 Every lock confirmed (${locked.length}): no way found to block your sale, print coins or empty the pool. The price can still fall to nothing.</div>${locked.map(pickHtml).join('')}` : '') +
-      (open.length ? `<div class="divider">🔓 Passing, but one or more locks are open or not checked yet</div>${open.map(pickHtml).join('')}` : '') +
+      `<div class="divider">🔒 80%+ locked only${kept.length ? ` · hidden: ${kept.join(', ')}` : ''}</div>` +
+      `<div class="divider">🌱 <b>Early: 12 hours to 3 days</b> (${early.length}) · in our test 17 of 74 rose, 15 halved</div>` +
+      (early.length === 0 ? '<div class="scan-empty">None passes right now. Scanning goes on every minute, even with this closed, and you get a pop-up when a strong one passes.</div>' : early.map((p) => pickHtml(p)).join('')) +
+      (small.length ? `<div class="divider">💎 <b>Still small: 3 to 7 days</b> (${small.length}) · in our test 26 of 50 rose, 4 halved</div>${small.map((p) => pickHtml(p)).join('')}` : '') +
       nextHtml(res.next) +
-      fold('older', `🕰 Older than 3 days (${older.length}): more likely past their best`, `<div class="divider">Of 90 coins still alive after 4+ days, 50% had already seen their highest price by day 3, and 62% by day 5.</div>${older.map(pickHtml).join('')}`, older.length > 0) +
+      fold('crashed', `📉 Already crashed once (${res.crashed.length}): 65%+ below their high`, `<div class="divider">Kept apart because the early gains are gone. To be fair to them: in our test, 16 of 41 coins this far down were higher later, about as many as the rest.</div>${res.crashed.map((p) => pickHtml(p)).join('')}`, res.crashed.length > 0) +
+      fold('older', `🕰 Older or bigger (${older.length})`, older.map((p) => pickHtml(p)).join(''), older.length > 0) +
       fold('night', `🌙 Steadiest overnight (${res.overnight.length}): old coins, for not losing rather than growing`, overnightHtml(res.overnight, res.nightScores), true);
     wireFolds(box);
     refreshPrices();
     wireRowHandlers(box);
-    box.querySelectorAll<HTMLButtonElement>('.follow').forEach((btn) =>
-      btn.addEventListener('click', () => {
-        btn.textContent = '…';
-        chrome.runtime.sendMessage({ type: 'TRACK_GEM', address: btn.dataset.follow ?? '' }, (r: GemsResponse | undefined) => {
-          const ok = !chrome.runtime.lastError && r?.ok;
-          btn.textContent = ok ? '✓' : '✕';
-          btn.title = ok ? 'Following: see ⚡ My coins' : r && !r.ok ? r.error : 'Could not follow it. Try again.';
-        });
-      }),
-    );
+    wireFollow(box);
   });
 }
 
@@ -1553,7 +1687,7 @@ function renderTwins(el: HTMLDivElement | null, a: TokenAnalysis): void {
 /** The rug routes, one by one: shut, open, or not checked. */
 function locksHtml(a: TokenAnalysis): string {
   const locks = checkLocks(a);
-  const s = summarizeLocks(locks);
+  const s = summarizeLocks(locks, a);
   const mark = (v: boolean | null) => (v === true ? '<b style="color:#8fe0a6">🔒</b>' : v === false ? '<b style="color:#ff8f8f">✗</b>' : '<b style="color:#c9b56a">?</b>');
   return `<details class="locks"${s.open ? ' open' : ''}><summary>${s.open ? '🔓' : '🔒'} <b>${s.shut} of ${s.total} locks confirmed</b>${s.open ? '' : ': no known way for its makers to take your money'}</summary>
     <ul>${locks.map((l) => `<li title="${esc(l.note)}">${mark(l.shut)} <span>${esc(l.label)}${l.shut === true ? '' : `<i>${esc(l.note)}</i>`}</span></li>`).join('')}</ul>
@@ -1749,6 +1883,7 @@ function stateRank(s: FeedRow['liveState']): number {
 }
 
 function eurShort(v: number): string {
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(1)}B`;
   if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(1)}M`;
   if (v >= 1_000) return `$${(v / 1_000).toFixed(0)}k`;
   return `$${v.toFixed(0)}`;
@@ -1816,6 +1951,7 @@ interface InlineResult {
   insufficient: boolean;
   unverified: boolean;
   tooNew: Youth | null;
+  pool: PoolIcon['s'];
   /** 🌱 launch score — shown instead of the grade until the coin is fully scanned. */
   early: { score: number | null; verdict: EarlyVerdict; headline: string | null } | null;
 }
@@ -1934,9 +2070,10 @@ function pumpInlineQueue(): void {
                 insufficient: res.risk.insufficientData,
                 // Same rule as the feed: only a full check knows the largest wallet.
                 unverified: res.analysis.holders?.largestNonLpWalletPct == null || res.analysis.market === null,
+                pool: poolIcon(res.analysis).s,
                 early: launchScore(res.analysis, res.risk),
               }
-            : { score: 0, signal: 'NEUTRAL', topReason: null, quality: null, grade: null, tooNew: null, rugVerdict: 'UNVERIFIED', insufficient: true, unverified: true, early: null },
+            : { score: 0, signal: 'NEUTRAL', topReason: null, quality: null, grade: null, tooNew: null, pool: 'unsure', rugVerdict: 'UNVERIFIED', insufficient: true, unverified: true, early: null },
         );
         paintBadges(mint);
       })
@@ -1978,12 +2115,13 @@ function paintBadges(mint: string): void {
       `${result.quality !== null ? ` · quality ${result.quality}/100` : ''}` +
       `${result.unverified ? ' — holders/LP not verified yet, grade capped' : ''}` +
       `${result.topReason ? ` — top risk: ${result.topReason}` : ''} · click for full breakdown`;
+  const lock = result.pool === 'locked' ? ' 🔒' : result.pool === 'open' ? ' 🔓' : '';
   for (const el of els) {
     if (!el.isConnected) {
       els.delete(el);
       continue;
     }
-    el.textContent = label;
+    el.textContent = label + lock;
     el.style.background = bg;
     el.style.color = fg;
     el.title = tip;

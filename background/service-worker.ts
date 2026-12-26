@@ -33,10 +33,12 @@ import {
 } from '../config.ts';
 import { createLive } from './live.ts';
 import { classifyOutcome, computeAccuracy, computeLongHoldAccuracy, type LedgerEntry, type Outcome } from '../lib/outcomeLedger.ts';
-import { fetchDailyCandles, type Candle } from '../lib/geckoClient.ts';
+import { fetchDailyCandles, fetchHourlyCandles, type Candle } from '../lib/geckoClient.ts';
 import { assessEarlyGem, computeGemPortfolio, stageForAge } from '../lib/earlyGem.ts';
 import { summarizeHealth } from '../lib/health.ts';
-import { buildPicks, isEarly, nextInLine } from '../lib/picks.ts';
+import { buildPicks, isEarly, nextInLine, whyHidden, type HiddenWhy, type PickRow } from '../lib/picks.ts';
+import { millionaireGems } from '../lib/millionaire.ts';
+import { pastRun, toDaily, type PastRun } from '../lib/pastRun.ts';
 import { getSourceHealth } from '../lib/http.ts';
 import { priceMove } from '../lib/activity.ts';
 import { quickScreen } from '../lib/radarScreen.ts';
@@ -62,7 +64,7 @@ import { fetchSellQuote } from '../lib/jupiterClient.ts';
 import { isNamesake, nameIndex, nameKey, othersNamed, type Named } from '../lib/names.ts';
 import { nightDue, nightScore, noteListed, type NightEntry } from '../lib/nightLog.ts';
 import { OVERNIGHT, overnightRow, type OvernightRow } from '../lib/overnight.ts';
-import { checkLocks, isUnsure, summarizeLocks } from '../lib/locks.ts';
+import { checkLocks, isUnsure, poolIcon, summarizeLocks, type LockSummary, type PoolIcon } from '../lib/locks.ts';
 import { settled, SETTLE_HOURS } from '../lib/youth.ts';
 import { computeKingGrade, gradeLabel } from '../lib/kingGrade.ts';
 import { assessLiveState } from '../lib/liveState.ts';
@@ -248,7 +250,7 @@ async function handle(
       return getRadar(true);
     case 'GET_LONGHOLD': {
       if (!BASE58_RE.test(msg.address)) return { ok: false, error: 'Not a valid Solana address.' };
-      const res = await assessLongHoldFor(msg.address);
+      const res = await assessLongHoldFor(msg.address, false, true);
       if (!res) return { ok: false, error: 'Long-hold check unavailable.' };
       const tracked = (await loadGems()).gems.some((g) => g.address === msg.address && g.status === 'ACTIVE');
       return { ok: true, result: res.result, early: res.early, symbol: res.symbol, tracked };
@@ -258,9 +260,8 @@ async function handle(
       // Reading the radar also kicks a scan if it's stale, so the list fills
       // even if the alarm hasn't fired yet (fresh install).
       const radar = await getRadar(false);
-      const { gems } = await loadGems();
       const names = await knownNames();
-      const picks = buildPicks(gems, radar.ok ? radar.rows : [], feedRows, undefined, undefined, names);
+      const { picks, crashed, hidden, million } = await pickLists(names);
       const night = (await loadOvernight()).rows;
       const log = await loadNightLog();
       void lookUpNamesakes([...picks, ...night].map((p) => p.symbol));
@@ -269,8 +270,11 @@ async function handle(
       return {
         ok: true,
         picks,
+        crashed,
+        hidden,
+        million: { ...million, scores: [8, 24].map((h) => nightScore(log, 'million', h)).filter((x) => x !== null) },
         next,
-        prices: knownPrices([...picks, ...next, ...overnight].map((p) => p.address)),
+        prices: knownPrices([...picks, ...crashed, ...million.near, ...next, ...overnight].map((p) => p.address)),
         overnight,
         nightScores: [8, 24].map((h) => nightScore(log, 'overnight', h)).filter((x) => x !== null),
         watching: radar.ok ? radar.watching : 0,
@@ -576,12 +580,19 @@ async function doAnalyze(address: string, rawGmgn?: unknown, lite = false, force
     const analysis = mergeSources({ address, gmgn, solana, jup, audit, dex, sellQuote });
     if (DEBUG) console.log('[CRYPTO-KING] merged analysis', address, { analysis, jup, dex, audit });
 
+    // What the price did before we first saw it: a crash we did not witness.
+    analysis.past =
+      dex?.pairAddress && analysis.launch?.bondingCurveComplete !== false && settled((analysis.identity.ageMinutes ?? 0) / 60)
+        ? await pastOf(address, dex.pairAddress, analysis.market?.priceEur ?? null, analysis.market?.marketCapEur ?? null, 'no')
+        : null;
+
     const risk = scoreToken(analysis);
     const quality = scoreQuality(analysis);
     // Our own earlier readings, so every place scores this coin the same way.
     analysis.seen = (trackedMints.has(address) ? (await loadGems()).gems.find((g) => g.address === address)?.snapshots : undefined) ?? (await loadNursery()).get(address)?.h ?? [];
     if (cache.size > 1500) cache.clear();
     cache.set(address, { analysis, risk, quality, at: Date.now(), lite: false });
+    await rememberPool(address, poolIcon(analysis));
     await saveRecent(analysis, risk, quality);
     // Every full grade is a prediction — log it so it can be scored later.
     await recordPrediction(analysis, computeKingGrade(analysis, risk, quality).grade, assessRugPotential(analysis, risk).verdict);
@@ -985,6 +996,43 @@ async function loadRadar(): Promise<RadarStore> {
   return { rows, sweptAt: v?.sweptAt ?? null, checked: v?.checked ?? 0, notified: v?.notified ?? [] };
 }
 
+/** Everything that passes, sorted into what is shown and what is kept back. */
+async function pickLists(names: Map<string, Set<string>>): Promise<{ picks: PickRow[]; crashed: PickRow[]; hidden: Partial<Record<HiddenWhy, number>>; million: ReturnType<typeof millionaireGems> }> {
+  const { gems } = await loadGems();
+  const picks: PickRow[] = [];
+  const crashed: PickRow[] = [];
+  const hidden: Partial<Record<HiddenWhy, number>> = {};
+  for (const p of buildPicks(gems, (await loadRadar()).rows, feedRows, 40, undefined, names)) {
+    const j = peekJupToken(p.address);
+    // The numbers of this minute, not those of its last full check.
+    const row: PickRow = j ? { ...p, marketCapUsd: j.marketCapUsd ?? p.marketCapUsd, liquidityUsd: j.liquidityUsd, volume24hUsd: j.h24.volumeUsd } : p;
+    const why = whyHidden(row, j ? quickScreen(j, Math.min((p.ageHours ?? 0) / 24, LONG_HOLD.radarMaxAgeDays)) : null, j ? { holders: j.holderCount, realBuyers24h: j.h24.organicBuyers } : null);
+    if (why === null) picks.push(row);
+    else if (why === 'crashed') crashed.push(row);
+    else hidden[why] = (hidden[why] ?? 0) + 1;
+  }
+  return { picks, crashed, hidden, million: millionaireGems(picks) };
+}
+
+/* 💰 One pop-up the first time a coin makes the Millionaire Gems list. */
+const MILLION_TOLD_KEY = 'ck:million-told';
+async function announceMillion(rows: Array<{ address: string; symbol: string | null; marketCapUsd: number | null; locks: PickRow['locks'] }>): Promise<void> {
+  const v = (await chrome.storage.local.get(MILLION_TOLD_KEY))[MILLION_TOLD_KEY];
+  const told = Array.isArray(v) ? (v as string[]) : [];
+  const fresh = rows.filter((r) => !told.includes(r.address));
+  if (fresh.length === 0) return;
+  await chrome.storage.local.set({ [MILLION_TOLD_KEY]: [...fresh.map((r) => r.address), ...told].slice(0, 500) });
+  for (const r of fresh.slice(0, 3)) {
+    const pct = r.locks?.pool?.pct;
+    chrome.notifications.create(`ck-lh-${r.address}`, {
+      type: 'basic',
+      iconUrl: ICON_URL,
+      title: `💰 ${r.symbol ?? short4(r.address)} joined Millionaire Gems at ${usdK(r.marketCapUsd ?? 0)}`,
+      message: `${pct == null ? 'Liquidity burned' : `${Math.floor(pct)}% of its liquidity locked`}, tiny and heavily traded. Most of these still fall. Not a buy signal. Click to open.`,
+    });
+  }
+}
+
 async function getRadar(force: boolean): Promise<RadarResponse> {
   if (!LONG_HOLD.enabled) return { ok: false, error: 'Radar disabled in config.' };
   if (MOCK_MODE) return { ok: false, error: 'Radar needs live mode (MOCK_MODE=false).' };
@@ -995,12 +1043,21 @@ async function getRadar(force: boolean): Promise<RadarResponse> {
   return { ok: true, rows: store.rows, prices: knownPrices(store.rows.map((r) => r.address)), sweptAt: store.sweptAt, sweeping: radarSweep !== null, watching: seen.size, checked: store.checked };
 }
 
+const FIRST_CHECKS = 3;
+let sweepAgain = false;
+/** Once per start: with a source down, "first" could otherwise repeat for ever. */
+let wentOn = false;
+
 function runRadarSweep(): Promise<void> {
   if (radarSweep) return radarSweep;
   radarSweep = doRadarSweep()
     .catch((err: unknown) => console.warn('[CRYPTO-KING] radar sweep failed:', err))
     .finally(() => {
       radarSweep = null;
+      if (sweepAgain) {
+        sweepAgain = false;
+        void runRadarSweep();
+      }
     });
   return radarSweep;
 }
@@ -1044,7 +1101,8 @@ function rememberLaunch(seen: Map<string, Seen>, mint: string, createdMs: number
   seen.set(mint, { t: createdMs, s: symbol, q: 0 });
 }
 
-/** Traction lists, two per tick in rotation, so each is re-read every ~4 min. */
+/** Traction lists, three per tick in rotation, so each is re-read every 4 min.
+ *  The 5-minute ones turn over fastest and found coins that no other list had. */
 const RADAR_LISTS = [
   'toptrending/1h',
   'toporganicscore/6h',
@@ -1054,6 +1112,10 @@ const RADAR_LISTS = [
   'toporganicscore/1h',
   'toptraded/6h',
   'toptraded/24h',
+  'toporganicscore/5m',
+  'toptrending/5m',
+  'toptraded/5m',
+  'toptraded/1h',
 ];
 
 /**
@@ -1119,6 +1181,35 @@ function knownPrices(want: string[]): Record<string, { p: number; at: number }> 
   return prices;
 }
 
+/* The lock icon of every coin, from its last full check. */
+const POOLS_KEY = 'ck:pools';
+const POOL_UNSURE_KEEPS_MS = 6 * 3_600_000;
+let pools: Record<string, PoolIcon & { at: number }> | null = null;
+const loadPools = async () => (pools ??= ((await chrome.storage.local.get(POOLS_KEY))[POOLS_KEY] as typeof pools) ?? {});
+
+async function rememberPool(address: string, icon: PoolIcon): Promise<void> {
+  const all = await loadPools();
+  // A check that got no answer doesn't wipe out the last real one.
+  if (icon.s === 'unsure' && all[address] && all[address].s !== 'curve' && Date.now() - all[address].at < POOL_UNSURE_KEEPS_MS) return;
+  all[address] = { ...icon, at: Date.now() };
+  const list = Object.entries(all);
+  if (list.length > 1_200) pools = Object.fromEntries(list.sort((a, b) => b[1].at - a[1].at).slice(0, 1_000));
+  await chrome.storage.local.set({ [POOLS_KEY]: pools });
+}
+
+async function poolIcons(want: string[]): Promise<Record<string, PoolIcon>> {
+  const all = await loadPools();
+  return Object.fromEntries(
+    want.map((a) => {
+      const known = all[a];
+      // Not fully checked yet, or graduated since: only the curve is certain, never "locked".
+      const curve = peekJupToken(a)?.graduated;
+      if (curve === false) return [a, { s: 'curve', pct: null }];
+      return [a, known && known.s !== 'curve' ? { s: known.s, pct: known.pct } : { s: 'unsure', pct: null }];
+    }),
+  );
+}
+
 async function getPrices(addresses: unknown): Promise<PricesResponse> {
   const want = [...new Set(Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === 'string' && BASE58_RE.test(a)) : [])].slice(0, PRICES.maxCoins);
   await priceAsk; // another tab may be asking for the same coins right now
@@ -1148,7 +1239,7 @@ async function getPrices(addresses: unknown): Promise<PricesResponse> {
   }
   const prices = knownPrices(want);
   if (priceCache.size > 2_000) for (const [a, v] of priceCache) if (Date.now() - v.asked > 60_000) priceCache.delete(a);
-  return { ok: true, prices };
+  return { ok: true, prices, pools: await poolIcons(want) };
 }
 
 /** Every name in use that we know of → the coins using it. */
@@ -1193,7 +1284,7 @@ async function updateOvernight(found: Set<string>, now: number): Promise<void> {
   const due = good.filter((r) => now - checked[r.m].at > OVERNIGHT.recheckHours * 3_600_000).slice(0, OVERNIGHT.checksPerSweep);
   for (const { m } of due) {
     const out = await analyzeToken(m, true);
-    if (out.ok) checked[m] = { at: now, locked: summarizeLocks(checkLocks(out.analysis)).open === null };
+    if (out.ok) checked[m] = { at: now, locked: summarizeLocks(checkLocks(out.analysis), out.analysis).open === null };
   }
   const store: OvernightStore = { checked, rows: good.filter((r) => checked[r.m].locked).map((r) => r.row) };
   await chrome.storage.local.set({ [OVERNIGHT_KEY]: store });
@@ -1208,10 +1299,11 @@ async function loadNightLog(): Promise<NightEntry[]> {
 }
 
 /** Write down what the user is being shown, and look up what is due. */
-async function updateNightLog(shown: OvernightRow[], now: number): Promise<void> {
+async function updateNightLog(shown: OvernightRow[], million: PickRow[], now: number): Promise<void> {
   let log = await loadNightLog();
   const before = log;
   log = noteListed(log, shown, 'overnight', now);
+  log = noteListed(log, million.map((m) => ({ address: m.address, symbol: m.symbol, marketCapUsd: m.marketCapUsd ?? 0 })), 'million', now);
   const due = log.map((e) => ({ e, d: nightDue(e, now) })).filter((x) => x.d !== null);
   const got = await measureNow([...new Set(due.filter((x) => !x.d!.missed).map((x) => x.e.address))].slice(0, 100));
   let changed = log !== before;
@@ -1235,9 +1327,11 @@ async function doRadarSweep(): Promise<void> {
   // 1. Discover.
   // Minute-of-day, not a counter: the worker restarts often, and a counter
   // that resets to 0 would read the same two lists over and over.
-  const slot = Math.floor(now / 60_000) * 2;
+  const slot = Math.floor(now / 60_000) * 3;
   const steady = new Set<string>();
-  for (const i of [slot, slot + 1]) {
+  // Little known yet (first start, or cleared): read every list once.
+  const lists = seen.size < 100 ? RADAR_LISTS.map((_, i) => i) : [slot, slot + 1, slot + 2];
+  for (const i of lists) {
     for (const j of await fetchJupList(RADAR_LISTS[i % RADAR_LISTS.length])) {
       if (overnightRow(j, now)) steady.add(j.mint);
       if (j.createdMs !== null && now - j.createdMs <= maxAgeMs && (j.marketCapUsd ?? 0) <= LONG_HOLD.radarMaxMcapUsd * 1.5) {
@@ -1262,7 +1356,8 @@ async function doRadarSweep(): Promise<void> {
     .sort((a, b) => a[1].q - b[1].q)
     .slice(0, LONG_HOLD.radarScreenPerTick)
     .map(([m]) => m);
-  const batch = [...new Set([...store.rows.map((r) => r.address), ...rotation])];
+  const followed = (await loadGems()).gems.filter((g) => g.status === 'ACTIVE').map((g) => g.address);
+  const batch = [...new Set([...store.rows.map((r) => r.address), ...followed, ...rotation])];
   await primeJupTokens(batch);
 
   const quick = new Map<string, { rank: number; headline: string; ageDays: number; j: JupToken }>();
@@ -1284,8 +1379,14 @@ async function doRadarSweep(): Promise<void> {
   }
   await saveSeen();
 
+  fillHistory(now + 50_000);
+
   // 3. Deep checks: best-ranked first, skipping ones checked recently.
   const prevRows = new Map(store.rows.map((r) => [r.address, r]));
+  // Fresh start: show the first few quickly, then go straight on with the rest.
+  const first = !store.rows.some((r) => r.deepAt != null);
+  sweepAgain = first && !wentOn && quick.size > FIRST_CHECKS;
+  wentOn = true;
   const deepDue = [...quick.entries()]
     .filter(([mint]) => {
       const prev = prevRows.get(mint);
@@ -1293,11 +1394,12 @@ async function doRadarSweep(): Promise<void> {
     })
     // New finds before repeats, early coins before older ones, then best first.
     .sort((a, b) => Number(prevRows.get(a[0])?.deepAt != null) - Number(prevRows.get(b[0])?.deepAt != null) || Number(isEarly(b[1].ageDays * 24)) - Number(isEarly(a[1].ageDays * 24)) || b[1].rank - a[1].rank)
-    .slice(0, LONG_HOLD.radarDeepChecksPerSweep);
+    .slice(0, first ? FIRST_CHECKS : LONG_HOLD.radarDeepChecksPerSweep);
 
   const deep = new Map<string, RadarRow>();
   const autoTrack: Array<{ mint: string; out: NonNullable<LhOut> }> = [];
   for (const [mint, q] of deepDue) {
+    if (Date.now() - now > LONG_HOLD.radarBudgetMs) break; // the rest leads the next minute
     const out = await assessLongHoldFor(mint);
     if (!out) continue;
     const row = deepRowOf(mint, out, q.rank, q.ageDays);
@@ -1342,8 +1444,11 @@ async function doRadarSweep(): Promise<void> {
     });
   });
 
+  await fillSales();
   await updateOvernight(steady, now);
-  await updateNightLog(await shownOvernight(), now);
+  const million = (await pickLists(await knownNames())).million.rows;
+  await updateNightLog(await shownOvernight(), million, now);
+  await announceMillion(million);
 
   // Best finds go straight into the gem tracker (alerts while you hold).
   for (const { mint, out } of autoTrack) await enlistGem(mint, out, 'auto');
@@ -1403,6 +1508,12 @@ function factsOf(a: TokenAnalysis): string {
   return [h !== null && `${n(h)} holders`, p !== null && `${n(p)} real buyers 24h`, priceMove(a.market?.priceChange24h ?? null, age === null ? null : age / 60)].filter(Boolean).join(' · ');
 }
 
+/** The facts first, then its best point. */
+function whyOf(out: NonNullable<LhOut>): string {
+  const src = out.early.stage === 'ROOTED' ? out.result : out.early;
+  return [factsOf(out.analysis), src.strengths[0]].filter(Boolean).join(' — ');
+}
+
 function deepRowOf(mint: string, out: NonNullable<LhOut>, rank: number, ageDays: number): RadarRow {
   const e = out.early;
   const rooted = e.stage === 'ROOTED';
@@ -1419,13 +1530,14 @@ function deepRowOf(mint: string, out: NonNullable<LhOut>, rank: number, ageDays:
     stage: e.stage,
     verdict,
     score: rooted ? out.result.score : e.score,
-    locks: summarizeLocks(checkLocks(out.analysis)),
+    locks: summarizeLocks(checkLocks(out.analysis), out.analysis),
+    past: out.analysis.past ?? null,
     rank,
     passed,
     ageDays,
     marketCapUsd: out.mcap,
     liquidityUsd: out.liq,
-    headline: passed ? [factsOf(out.analysis), src.strengths[0]].filter(Boolean).join(' — ') : (src.disqualifiers[0] ?? src.concerns[0] ?? null),
+    headline: passed ? whyOf(out) : (src.disqualifiers[0] ?? src.concerns[0] ?? null),
     checkedAt: Date.now(),
     deepAt: Date.now(),
   };
@@ -1456,16 +1568,17 @@ const lhOutCache = new Map<string, { out: NonNullable<LhOut>; at: number }>();
 
 /** De-duplicated: overlapping requests for one coin (card re-render, radar,
  *  tracker, popup) share a single assessment — GeckoTerminal allows ~30/min.
+ *  `opened` = you are looking at it: its price history may be asked for now.
  *  `fresh` = the tracker's re-check: bypass every cache so a dump is seen now. */
-function assessLongHoldFor(address: string, fresh = false): Promise<LhOut> {
+function assessLongHoldFor(address: string, fresh = false, opened = false): Promise<LhOut> {
   const pending = lhInFlight.get(address);
   if (pending) return pending;
-  const job = doAssessLongHold(address, fresh).finally(() => lhInFlight.delete(address));
+  const job = doAssessLongHold(address, fresh, opened).finally(() => lhInFlight.delete(address));
   lhInFlight.set(address, job);
   return job;
 }
 
-async function doAssessLongHold(address: string, fresh = false): Promise<LhOut> {
+async function doAssessLongHold(address: string, fresh = false, opened = false): Promise<LhOut> {
   const hit = lhOutCache.get(address);
   if (hit && Date.now() - hit.at < LH_CACHE_MS && !fresh) return hit.out;
 
@@ -1479,7 +1592,10 @@ async function doAssessLongHold(address: string, fresh = false): Promise<LhOut> 
   // Price history exists only once there's a pool, and only says something
   // about coins old enough to have daily candles.
   const oldEnough = (analysis.identity.ageMinutes ?? 0) >= LONG_HOLD.minAgeDays * 1440;
-  const candles = pool && !onCurve && oldEnough ? await cachedCandles(pool) : null;
+  // Hourly prices reach back 41 days; the scan above asked for them.
+  const longLife = (analysis.identity.ageMinutes ?? 0) > 40 * 1440;
+  if (pool && !onCurve) analysis.past ??= await pastOf(address, pool, analysis.market?.priceEur ?? null, analysis.market?.marketCapEur ?? null, opened ? 'briefly' : 'no');
+  const candles = !pool || onCurve || !oldEnough ? null : longLife ? await cachedCandles(pool, 'day') : (pastStore?.[address]?.days ?? null);
 
   const ageDays = analysis.identity.ageMinutes !== null ? analysis.identity.ageMinutes / 1440 : null;
   const holderCount = analysis.holders?.holderCount ?? null;
@@ -1497,13 +1613,128 @@ async function doAssessLongHold(address: string, fresh = false): Promise<LhOut> 
   return out;
 }
 
-async function cachedCandles(pool: string): Promise<Candle[] | null> {
-  const hit = candleCache.get(pool);
+/* Price history before we saw a coin. Kept on disk: asking again costs a slot of
+ * a slow source, and Chrome restarts this worker many times an hour. */
+const PAST_KEY = 'ck:past';
+const PAST_FRESH_MS = 12 * 3_600_000;
+let pastStore: Record<string, PastRun & { at: number; days: Candle[] }> | null = null;
+/** Requests waiting for that source. It answers about 6 a minute, so they go to
+ *  coins that pass (fillHistory) and to the coin you open, not to every scan. */
+let pastWaiting = 0;
+const PAST_WAIT_MS = 4_000;
+
+async function pastOf(address: string, pool: string, priceUsd: number | null, mcap: number | null, ask: 'no' | 'briefly' | 'yes'): Promise<PastRun | null> {
+  pastStore ??= ((await chrome.storage.local.get(PAST_KEY))[PAST_KEY] as typeof pastStore) ?? {};
+  const known = pastStore[address];
+  if (known && Date.now() - known.at < PAST_FRESH_MS) {
+    const highMcap = Math.max(known.highMcap, mcap ?? 0);
+    return { highMcap, worstLeft: mcap ? Math.min(known.worstLeft, mcap / highMcap) : known.worstLeft };
+  }
+  if (ask === 'no') return known ? { highMcap: known.highMcap, worstLeft: known.worstLeft } : null;
+  const load = async () => {
+    pastWaiting++;
+    try {
+      return await loadPast(address, pool, priceUsd, mcap);
+    } finally {
+      pastWaiting--;
+    }
+  };
+  const past = ask === 'yes' ? await load() : pastWaiting < 2 ? await Promise.race([load(), new Promise<null>((ok) => setTimeout(() => ok(null), PAST_WAIT_MS))]) : null;
+  if (past) return past;
+  return known ? { highMcap: known.highMcap, worstLeft: known.worstLeft } : null;
+}
+
+async function loadPast(address: string, pool: string, priceUsd: number | null, mcap: number | null): Promise<PastRun | null> {
+  const hours = await cachedCandles(pool, 'hour');
+  const past = pastRun(hours, priceUsd, mcap);
+  if (!past || !hours) return null;
+  const kept = Object.entries({ ...pastStore, [address]: { ...past, at: Date.now(), days: toDaily(hours) } }).sort((a, b) => b[1].at - a[1].at).slice(0, 500);
+  pastStore = Object.fromEntries(kept);
+  await chrome.storage.local.set({ [PAST_KEY]: pastStore });
+  return past;
+}
+
+/** Coins that pass, but whose test sale got no answer because Jupiter was busy:
+ *  ask for that alone, so the lock doesn't sit there as "not checked yet". */
+async function fillSales(): Promise<void> {
+  const passed = [...(await loadGems()).gems.filter((g) => g.status === 'ACTIVE'), ...(await loadRadar()).rows.filter((r) => r.passed && r.kind === 'deep')];
+  const fixed = new Map<string, LockSummary>();
+  let misses = 0;
+  for (const address of new Set(passed.map((p) => p.address))) {
+    if (misses >= 2 || fixed.size >= 8) break;
+    const a = lhOutCache.get(address)?.out.analysis;
+    const j = peekJupToken(address);
+    if (!a?.market || !j || a.market.sellSimulation !== null) continue;
+    const q = await fetchSellQuote(address, j.priceUsd, j.decimals, EXIT_REALITY.referencePositionUsd);
+    if (!q) {
+      misses++;
+      continue;
+    }
+    a.market.sellSimulation = { ok: true, slippagePct: q.priceImpactPct };
+    fixed.set(address, summarizeLocks(checkLocks(a), a));
+  }
+  if (fixed.size === 0) return;
+  await withLock(RADAR_KEY, async () => {
+    const cur = await loadRadar();
+    await chrome.storage.local.set({ [RADAR_KEY]: { ...cur, rows: cur.rows.map((x) => (fixed.has(x.address) ? { ...x, locks: fixed.get(x.address) } : x)) } });
+  });
+  await withLock(GEMS_KEY, async () => {
+    const store = await loadGems();
+    for (const g of store.gems) g.locks = fixed.get(g.address) ?? g.locks;
+    await saveGems(store);
+  });
+}
+
+/** Coins that pass everything but whose history did not come through: ask for
+ *  that alone, best first, until the minute is used up. */
+const pastTried = new Map<string, number>();
+let historyJob: Promise<void> | null = null;
+/** Runs beside the scan: its source is so slow that waiting for it would halve the scanning. */
+function fillHistory(until: number): void {
+  historyJob ??= doFillHistory(until)
+    .catch((err: unknown) => console.warn('[CRYPTO-KING] price history failed:', err))
+    .finally(() => {
+      historyJob = null;
+    });
+}
+
+async function doFillHistory(until: number): Promise<void> {
+  const rows = (await loadRadar()).rows.filter((r) => r.passed && r.kind === 'deep');
+  const gems = (await loadGems()).gems.filter((g) => g.status === 'ACTIVE');
+  const want = [...new Set([...gems, ...rows].filter((x) => x.past == null && x.locks?.pool?.shut === true).map((x) => x.address))]
+    .filter((a) => Date.now() - (pastTried.get(a) ?? 0) > LOCK_RETRY_MS)
+    .sort((a, b) => (pastTried.get(a) ?? 0) - (pastTried.get(b) ?? 0));
+  for (const a of want) {
+    if (Date.now() > until) break;
+    const j = peekJupToken(a);
+    const dex = await fetchDexscreenerToken(a);
+    if (pastTried.size > 500) pastTried.clear();
+    pastTried.set(a, Date.now());
+    const past = dex?.pairAddress ? await pastOf(a, dex.pairAddress, j?.priceUsd ?? dex.priceUsd, j?.marketCapUsd ?? dex.marketCapUsd, 'yes') : null;
+    if (!past) continue;
+    lhOutCache.delete(a);
+    await withLock(RADAR_KEY, async () => {
+      const cur = await loadRadar();
+      // Coins of 3+ days are scored on their history: checked again next minute.
+      const rows = cur.rows.map((r) => (r.address === a ? { ...r, past, ...(r.stage === 'ROOTED' ? { deepAt: 0 } : {}) } : r));
+      await chrome.storage.local.set({ [RADAR_KEY]: { ...cur, rows } });
+    });
+    await withLock(GEMS_KEY, async () => {
+      const store = await loadGems();
+      for (const g of store.gems) if (g.address === a) g.past = past;
+      await saveGems(store);
+    });
+  }
+}
+
+async function cachedCandles(pool: string, per: 'hour' | 'day'): Promise<Candle[] | null> {
+  const key = `${pool}:${per}`;
+  const hit = candleCache.get(key);
   if (hit && Date.now() - hit.at < LONG_HOLD.reassessHours * 3_600_000) return hit.k;
-  const k = await fetchDailyCandles(pool);
+  const k = per === 'hour' ? await fetchHourlyCandles(pool) : await fetchDailyCandles(pool);
   if (k !== null) {
     if (candleCache.size > 300) candleCache.clear();
-    candleCache.set(pool, { k, at: Date.now() });
+    candleCache.set(key, { k, at: Date.now() });
   }
   return k;
 }
@@ -1701,7 +1932,9 @@ async function enlistGem(mint: string, out: NonNullable<LhOut>, source: 'auto' |
       stage,
       verdict: stage === 'ROOTED' ? out.result.tier : out.early.verdict,
       score: stage === 'ROOTED' ? out.result.score : out.early.score,
-      locks: summarizeLocks(checkLocks(out.analysis)),
+      locks: summarizeLocks(checkLocks(out.analysis), out.analysis),
+      past: out.analysis.past ?? null,
+      why: whyOf(out),
       lastMcap: out.mcap,
       peakMcap: out.mcap,
       lastCheckedAt: now,
@@ -1753,7 +1986,8 @@ async function doGemTick(): Promise<void> {
   const now = Date.now();
   const { gems } = await loadGems();
   const due = gems
-    .filter((g) => g.nextCheckAt <= now)
+    // Checked by an older version: its liquidity and price history are not known yet.
+    .filter((g) => g.nextCheckAt <= now || (g.status === 'ACTIVE' && g.locks?.pool === undefined && now - g.lastCheckedAt > LOCK_RETRY_MS))
     .filter((g) => g.status === 'ACTIVE' || now - g.spottedAt < EARLY_GEM.followDroppedDays * 86_400_000)
     .sort((a, b) => a.nextCheckAt - b.nextCheckAt)
     .slice(0, EARLY_GEM.checksPerTick);
@@ -1807,7 +2041,9 @@ function applyCheck(g: TrackedGem, out: NonNullable<LhOut>, notes: Array<{ id: s
   g.stage = e.stage;
   g.verdict = e.stage === 'ROOTED' ? out.result.tier : e.verdict;
   g.score = e.stage === 'ROOTED' ? out.result.score : e.score;
-  g.locks = summarizeLocks(checkLocks(out.analysis));
+  g.locks = summarizeLocks(checkLocks(out.analysis), out.analysis);
+  g.past = out.analysis.past ?? g.past ?? null;
+  g.why = whyOf(out);
   g.lastMcap = out.mcap;
   if (out.mcap !== null) g.peakMcap = Math.max(g.peakMcap ?? 0, out.mcap);
   g.lastCheckedAt = now;
@@ -1829,7 +2065,7 @@ function applyCheck(g: TrackedGem, out: NonNullable<LhOut>, notes: Array<{ id: s
   if (out.analysis.launch?.bondingCurveComplete === true) {
     fire('graduated', 'good', `🎓 Graduated off the bonding curve at ${usdK(out.mcap ?? 0)}.`, `🎓 ${sym} graduated`);
   }
-  if (e.ageHours !== null && e.ageHours >= 24) fire('day1', 'good', 'Survived day 1 — about 80% of launches don’t.');
+  if (e.ageHours !== null && e.ageHours >= 24) fire('day1', 'good', `Survived day 1${e.ageHours !== null && g.past && out.mcap !== null ? `, ${Math.round((1 - Math.min(1, out.mcap / g.past.highMcap)) * 100)}% below its high` : ''}.`);
   if (e.stage === 'ROOTED' && (out.result.tier === 'CANDIDATE' || out.result.tier === 'WATCH')) {
     fire('rooted', 'good', `🌳 Rooted — passed the long-hold screen at day 3 (Staying Power ${out.result.score}%).`, `🌳 ${sym} is rooted — long-hold screen passed`);
   }

@@ -343,6 +343,8 @@ function holderPace(holderCount, ageHours, a) {
   const added = (change) => change == null || change <= -100 ? null : holderCount - holderCount / (1 + change / 100);
   return added(a?.holderChange1h);
 }
+var madeUpCrowd = (holders, realBuyers24h, ageHours) => holders !== null && holders >= 1e3 && !!realBuyers24h && realBuyers24h / holders < 3e-3 && ageHours !== null && ageHours <= 72;
+var crowdNote = (holders, realBuyers24h) => `${holders.toLocaleString("en-US")} holders but only ${realBuyers24h} real ${realBuyers24h === 1 ? "buyer" : "buyers"} in 24h: the crowd looks bot-made.`;
 
 // lib/liveState.ts
 function assessLiveState(market, t = LIVE_STATE) {
@@ -386,6 +388,11 @@ var LIVE_STATE_META = {
   HEALTHY: { label: "no collapse detected", color: "#2e5a3c", textColor: "#c9f0d4" },
   UNKNOWN: { label: "momentum unknown", color: "#3a3f4c", textColor: "#e6e8ee" }
 };
+
+// lib/pastRun.ts
+var CRASHED_BELOW = 0.35;
+var ofHigh = (past, mcap) => past && mcap !== null ? Math.min(1, mcap / past.highMcap) : null;
+var crashed = (past, mcap) => (ofHigh(past, mcap) ?? 1) < CRASHED_BELOW;
 
 // lib/socials.ts
 var hasOwnXAccount = (url) => Boolean(url) && !/\/status\//.test(url);
@@ -444,10 +451,14 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   }
   const flow = assessFlow(a.market?.volume24hEur ?? null, liq, a.activity);
   if (flow.verdict === "fake") hard(flow.note);
+  const crowd = { h: a.holders?.holderCount ?? null, real: a.activity?.organicBuyers24h ?? null };
+  if (madeUpCrowd(crowd.h, crowd.real, a.identity.ageMinutes === null ? null : a.identity.ageMinutes / 60)) dq.push(crowdNote(crowd.h, crowd.real));
   const peak = Math.max(0, ...x.history.map((h) => h.mcap ?? 0));
   const span2 = x.history.length ? (x.now ?? Date.now()) - x.history[0].at : 0;
   const trend = span2 >= t.minTrendMinutes * 6e4;
-  const fromPeak = trend && peak > 0 && mcap !== null ? mcap / peak : null;
+  const best = Math.max(trend ? peak : 0, a.past?.highMcap ?? 0);
+  const fromPeak = best > 0 && mcap !== null ? Math.min(1, mcap / best) : null;
+  const fell = crashed(a.past, mcap);
   const live = assessLiveState(a.market);
   if (live.state === "DEAD") hard(`Already rugged/dead \u2014 ${live.reasons[0] ?? "market collapsed."}`);
   if (live.state === "DUMPING") dq.push(`Dumping right now \u2014 ${live.reasons[0] ?? "falling hard."}`);
@@ -561,7 +572,8 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
     }
   } else cv.unknown.push("holder trend");
   const held = heldThroughDip(x.history);
-  if (held === null) cv.unknown.push("reaction to its first dip");
+  if (fell) cv.bad.push(`Already crashed once: ${Math.round((1 - fromPeak) * 100)}% below its high.`);
+  else if (held === null) cv.unknown.push("reaction to its first dip");
   else if (held) {
     cv.score += 5;
     cv.good.push("Holders stayed through a 25%+ dip \u2014 they didn't panic.");
@@ -569,7 +581,7 @@ function assessEarlyGem(a, risk, x, t = EARLY_GEM) {
   if (fromPeak === null) cv.unknown.push("trend since first sight");
   else if (fromPeak >= 0.6) cv.score += 4;
   else if (fromPeak >= 0.4) cv.score += 1;
-  else cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below the best level we saw.`);
+  else if (!fell) cv.bad.push(`${Math.round((1 - fromPeak) * 100)}% below its high.`);
   const parts = [
     ["community", "Community", cm],
     ["fairLaunch", "Fair launch", fl],
@@ -636,26 +648,37 @@ function fmtAge(h) {
   return h < 1 ? `${Math.round(h * 60)} min` : h < 48 ? `${h.toFixed(1)}h` : `${Math.floor(h / 24)} days`;
 }
 
+// lib/lpStatus.ts
+var LP_LOCKED_MIN_PCT = 80;
+
 // lib/locks.ts
 var LOCK_LIMITS = { devPct: 2, walletPct: 5, top10Pct: 25, insiderPct: 10, taxBps: 0 };
 var not = (v) => v == null ? null : !v;
 var atMost = (v, max) => v == null ? null : v <= max;
 var pct = (v) => v == null ? "not known" : `${v.toFixed(1)}%`;
 var all = (...v) => v.includes(false) ? false : v.includes(null) ? null : true;
-function checkLocks(a, t = LOCK_LIMITS) {
+var LP_MIN_LOCK_DAYS = 30;
+var usd = (v) => v >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `$${(v / 1e3).toFixed(0)}k` : `$${Math.round(v)}`;
+function checkLocks(a, t = LOCK_LIMITS, now = Date.now()) {
   const m = a.mint;
   const h = a.holders;
   const lp = a.market?.lpStatus ?? "unknown";
   const onCurve = a.launch?.bondingCurveComplete === false;
   const age2 = a.identity.ageMinutes;
+  const lpPct = a.market?.lpLockedPct ?? null;
+  const ends = a.market?.lpUnlockAt ?? null;
+  const daysLeft = ends === null ? null : (ends - now) / 864e5;
+  const endsSoon = daysLeft !== null && daysLeft < LP_MIN_LOCK_DAYS;
+  const safe = lp === "burned" || lp === "locked";
+  const poolMoney = lpPct === null ? "" : ` ${Math.floor(lpPct)}%${a.market?.lpPoolsUsd ? ` of the ${usd(a.market.lpPoolsUsd)} in its pools` : " of the money in its pools"} is burned or locked.`;
   return [
     { label: "No new coins can be made", shut: not(m?.mintAuthorityActive), note: "Mint authority given up.", bad: "more coins can be made" },
     { label: "Your wallet can\u2019t be frozen", shut: not(m?.freezeAuthorityActive), note: "Freeze authority given up.", bad: "your wallet can be frozen" },
     {
-      label: "The pool\u2019s money is locked",
-      shut: onCurve ? null : lp === "burned" || lp === "locked" ? true : lp === "unknown" ? null : false,
-      bad: "the pool can be emptied",
-      note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : lp === "burned" ? "Burned: gone for good." : lp === "locked" ? "Held by a locker. Some locks run out." : lp === "unknown" ? "Could not be checked." : "The pool can be emptied."
+      label: "Its liquidity is locked",
+      shut: onCurve ? null : safe && lpPct === null ? null : safe ? !endsSoon : lpPct !== null ? false : lp === "unknown" ? null : false,
+      bad: endsSoon ? `its liquidity lock ends in ${Math.max(0, Math.round(daysLeft))} days` : lpPct !== null ? `only ${Math.floor(lpPct)}% of its liquidity is locked (needs ${LP_LOCKED_MIN_PCT}%)` : "its liquidity can be pulled out",
+      note: onCurve ? "Still on its bonding curve: there is no pool to lock yet." : safe && lpPct === null ? "Its main pool should be burned, but nobody has counted all its pools yet." : (lp === "burned" ? "Burned: nobody can take it out." : lp === "locked" ? daysLeft === null ? "Locked, no end date found." : `Locked for ${Math.round(daysLeft)} more days.` : lpPct !== null ? "Part of it can be pulled out." : lp === "unknown" ? "Could not be checked." : "It can be pulled out.") + poolMoney
     },
     {
       label: "No trap code or sales tax",
@@ -1144,7 +1167,7 @@ function renderMetrics(a, quality) {
   };
   const lp = lpText[m?.lpStatus ?? "unknown"];
   const metrics = [
-    { k: "Liquidity", v: eur(m?.liquidityEur) },
+    { k: "Liquidity", v: eur(m?.lpPoolsUsd ?? m?.liquidityEur) },
     { k: "Market cap", v: eur(m?.marketCapEur) },
     { k: "Top-10 holders", v: pct2(h?.top10Pct), cls: h?.top10Pct != null && h.top10Pct > 60 ? "bad" : void 0 },
     { k: "Token age", v: age(a.identity.ageMinutes) },

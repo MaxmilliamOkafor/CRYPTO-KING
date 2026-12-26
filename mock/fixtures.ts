@@ -210,6 +210,7 @@ export const FIXTURE_NEUTRAL: TokenAnalysis = {
     marketCapEur: 1_900_000,
     liquidityEur: 260_000,
     volume24hEur: 780_000,
+    lpLockedPct: 100,
     lpStatus: 'burned',
     sellSimulation: { ok: true, slippagePct: 2 },
     priceChange1h: null,

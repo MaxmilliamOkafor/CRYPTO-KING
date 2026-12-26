@@ -55,7 +55,7 @@ const COOLDOWN_FAILS_MS = 45_000;
  * lookups where that is true. It used to be assumed everywhere, which is how
  * pump.fun could REMOVE its API and still show a green health dot.
  */
-export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?: boolean; refusalOk?: boolean; lane?: string } = {}): Promise<unknown | null> {
+export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?: boolean; refusalOk?: boolean; lane?: string; onStatus?: (status: number) => void } = {}): Promise<unknown | null> {
   const host = hostOf(url);
   const isRpc = init?.method === 'POST';
   // `lane`: its own queue, so the live view never waits behind a scan. Callers
@@ -87,6 +87,7 @@ export async function fetchJson(url: string, init?: RequestInit, opts: { missOk?
     };
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
+      opts.onStatus?.(res.status);
       if (!res.ok) {
         // missOk / refusalOk: the service answered, the answer is just "no".
         if ((res.status === 404 && opts.missOk) || (res.status === 400 && opts.refusalOk)) {

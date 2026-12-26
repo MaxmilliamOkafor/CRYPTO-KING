@@ -84,8 +84,9 @@ function sparkSvg(v: number[]): string {
   return `<svg width="56" height="18" viewBox="0 0 70 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="${v[v.length - 1] >= v[0] ? '#6fd08c' : '#ff8589'}" stroke-width="1.5"/></svg>`;
 }
 
-function factsHtml(c: LiveCoin): string {
+function factsHtml(c: LiveCoin, lockTag: (address: string) => string): string {
   const f: string[] = [];
+  if (c.curvePct === null) f.push(lockTag(c.address));
   if (c.holders !== null) {
     const m = c.holdersMove;
     f.push(`👥 ${c.holders.toLocaleString('en-US')}${m ? ` <span class="${m > 0 ? 'lv-good' : 'lv-bad'}">${m > 0 ? '+' : '−'}${Math.abs(m).toLocaleString('en-US')} in ${c.overMin}m</span>` : ''}`);
@@ -125,7 +126,7 @@ export interface LivePane {
   sync(visible: boolean): void;
 }
 
-export function createLivePane(getRoot: () => HTMLElement | null, open: (address: string) => void, copy: (address: string, btn: HTMLButtonElement) => void, seen: (v: LiveView) => void): LivePane {
+export function createLivePane(getRoot: () => HTMLElement | null, open: (address: string) => void, copy: (address: string, btn: HTMLButtonElement) => void, lockTag: (address: string) => string, seen: (v: LiveView) => void): LivePane {
   let port: chrome.runtime.Port | null = null;
   const lastCap = new Map<string, number>();
 
@@ -201,7 +202,7 @@ export function createLivePane(getRoot: () => HTMLElement | null, open: (address
       set('.lv-spark', sparkSvg(c.spark));
       set('.lv-pos', posHtml(c));
       set('.lv-why', esc(c.call.reasons.length ? c.call.reasons.join(' ') : c.call.title));
-      set('.lv-facts', factsHtml(c));
+      set('.lv-facts', factsHtml(c, lockTag));
       set('.lv-buy', c.position ? '✎' : '💼 I bought');
       r.querySelector<HTMLElement>('.lv-sold')!.style.display = c.position ? '' : 'none';
       latest.set(c.address, c);

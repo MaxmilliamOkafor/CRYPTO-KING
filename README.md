@@ -12,19 +12,22 @@
 
 No keys, no wallet, no setup. After an update, press ↻ on the extension's card and refresh the page.
 
-## The five tabs
+## The six tabs
 
 **Higher = better on every score.**
 
 | Tab | What it shows |
 |---|---|
-| 🏆 **Picks** | **Early coins, 12 hours to 3 days old,** that pass their checks right now: every lock confirmed first, low caps leading. Then ⏳ next in line (3–12 hours old). Older coins and the overnight list are folded away below. |
-| 📡 **Launches** | Every new Solana launch, usually within seconds, in groups: ✅ lived 12+ hours and passing · 🆕 dropped in the last minute · ⏳ too new to trust, most promising first. |
+| 💰 **Millionaire Gems** | Tiny (under $120k), 12 hours to 7 days old, heavily traded, **90%+ of the liquidity locked or burned**, everything else passing. Shows what a sale would really pay out. [How it was chosen](#-millionaire-gems) |
+| 🏆 **Picks** | **Early coins, 12 hours to 3 days old,** that pass their checks right now, low caps leading. Then 💎 still small (3–7 days, under $250k) and ⏳ next in line (1–12 hours old). Already crashed, older and overnight coins are folded away. |
+| 📡 **Launches** | Every new Solana launch, usually within seconds: ✅ lived 12+ hours and passing · 🆕 dropped in the last minute · ⏳ too new to trust. 🏁 shows each new coin's place among all the new ones. |
 | 🏔 **Radar** | Coins 12 hours to 21 days old, $12k–$5M market cap, that real people are buying. Scans every minute, even with the panel closed. |
 | ⚡ **My coins** | Every coin you follow, **live**: price each second, holders, buyers and the dev's coins, your own profit, and alerts with reasons. |
 | 🔍 **Scan** | Any address you paste, plus the coins linked on the page. |
 
-Coins listed on the page itself also get a small score chip next to their name.
+**The liquidity icon is on every coin, on every tab:** 🔒 98% = that share is locked or burned · 🔓 = less than 80% is locked, the rest can be pulled out · ❔ = not confirmed, treat it as open · ⛽ = still on its bonding curve, no pool yet. 🔒 only appears after all the coin's pools were counted.
+
+Coins listed on the page itself also get a small score chip next to their name. It carries the 🔒 or 🔓 too.
 
 ## ⚡ My coins: the live board
 
@@ -51,6 +54,10 @@ Open a coin and press **👁 Watch** or **💼 I bought this** (type the market 
 Every coin card shows ten ways its makers could take your money, and whether each one is **confirmed** shut. "Could not check" never counts as shut.
 
 No new coins can be made · your wallet can't be frozen · the pool's money is burned or locked · no trap code or sales tax · a test sale works · the dev holds 2% or less · no wallet holds over 5% · top 10 wallets hold 25% or less · linked insider wallets hold 10% or less · it has lived 12+ hours.
+
+**Locked liquidity is a must.** A coin is only listed if 80%+ of the money in **all** its pools is locked or burned (90%+ for Millionaire Gems), and a lock that ends within 30 days doesn't count. Before 3.6 the check trusted the pool with the most locked money: 11 of 66 coins read "locked" while a real part could be pulled out. KEKIUS's biggest pool, $38.9k, was fully open.
+
+**Also kept off the list right now, whatever the score:** coins that are falling, coins that lost 15%+ of their holders, and coins with 1,000+ holders but almost no real buyers (one had 11,825 holders and 6 real buyers in a day). Coins 65%+ below their high go in a separate fold. If the earlier high isn't known yet, the row says so.
 
 **Fully locked is not the same as unruggable.** Locks stop *theft*. Nothing can stop holders from all selling, and that is how most coins die, with every lock in place.
 
@@ -104,7 +111,43 @@ Earlier is not better in the first hours, and later is often too late. Hourly pr
 | 12 hours – 3 days | 39 | 14 | 1 (3.3×) | 7 |
 | 3 – 7 days | 28 | 9 | 1 | 4 |
 
-So Picks leads with 12 hours to 3 days, low caps first, then **⏳ next in line** (3 to 12 hours old, passing everything but age). Older coins and the overnight list are folded away underneath. "$1M would be 13×" is arithmetic, not a forecast.
+**A second day changed the picture.** Both days together, each coin looked up 7 to 30 hours later, dead ones included:
+
+| Age when seen | Checks | Higher | Doubled | Halved |
+|---|---|---|---|---|
+| 12 hours – 3 days | 74 | 17 | 1 | 15 |
+| **3 – 7 days, under $250k** | 50 | **26** | **5** | **4** |
+
+So small coins of 3 to 7 days did *better* than the younger ones, and have their own section, not a fold. Then comes **⏳ next in line** (1 to 12 hours old, passing everything but age). "$1M would be 13×" is arithmetic, not a forecast.
+
+**Earlier is cheaper, so why not buy at launch?** We followed 1,663 launches from their first seconds on 25 December 2026 and looked again about 8 hours later:
+
+| Bought | Coins | $100 spread over all of them became | Higher |
+|---|---|---|---|
+| About 15 seconds old | 1,518 | **$0.70** | 3 |
+| 1 minute old, 15+ holders | 92 | $4 | 2 |
+| 5 minutes old, 30+ holders, $5k+ | 39 | $11 | 0 |
+
+A coin nobody else holds any more is counted as $0. None of the signs we tried (X link, website, holders, dev's record, fair spread) picked out the survivors. And waiting costs little: 117 coins that did live cost about the same at 12 hours as after their first hour, and 47% of them had their cheapest hour of the first three days *after* 12 hours.
+
+**A past crash didn't predict a bad result.** Of 41 coins already 65%+ below their high, 16 were higher later: about as many as the rest. They are kept apart because the early gains are gone, not because they do worse.
+
+## 💰 Millionaire Gems
+
+Where do big overnight rises come from? Hourly prices of 186 coins ($15k–$250k), and how often they reached 5× within the next 24 hours:
+
+| 24h volume ÷ market cap | Reached 5× | Halved |
+|---|---|---|
+| Under 0.1 | 0.09% | 0% |
+| 0.1–0.5 | 0.66% | 1% |
+| 0.5–1.5 | 1.35% | 2% |
+| Over 1.5 | **3.64%** | **10%** |
+
+Younger was better too (12–24 hours: 6.5%, 1–3 weeks: 0.5%), and so was smaller ($15–60k: about 1.6%, $120–250k: 0.3%). Those three things are the rules of this tab. **But that table holds only coins that were still alive.**
+
+**The real odds, dead coins included:** of 50 coins that fit the rules on 24–25 December 2026, 6 doubled at some point in the next day, **none reached 5×**, 10 had lost half or more, and $100 in each became $91 on average.
+
+**Can $100 become $1M overnight?** Practically no. A sale is paid from the pool, and the pool grows only with the square root of the price. From a $10k pool, $100 needs a rise of roughly 50,000×. The tab shows what 10× and 100× would really pay. It also marks its own list 8 and 24 hours later, so you can see whether it works.
 
 ## 👥 Recycled names
 
@@ -160,6 +203,15 @@ The extension can't sell for you while you sleep: set a stop-loss where you trad
 - The data is checked against live services and against each other: see [DATA_SOURCES.md](DATA_SOURCES.md).
 - The launch score was tested on real launches recorded on 24 December 2026: see **Backtest** below.
 - The dashboard keeps its own **report card**: what every pick did after 1, 7 and 30 days, losers included. **If that number stays below 1×, the picks aren't working. Believe it over any score.**
+
+### Holders, market cap and top 10, checked against the blockchain
+
+12 live coins, 26 December 2026, every token account counted:
+
+- **Holders:** within 1% on all 12. RugCheck's total was 3 to 5 times too high (it counts empty accounts), so it is no longer used.
+- **Market cap:** equal to price × real supply on all 12.
+- **Top 10 wallets:** the same on 10 of 12. One was 1 point off, one differed by 12 points and we couldn't settle why.
+- **Liquidity** is shown for both sides of all pools. Jupiter counts one side for some coins and two for others.
 
 ### pump.fun and PumpSwap, checked against the blockchain
 

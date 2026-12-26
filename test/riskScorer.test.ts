@@ -15,7 +15,7 @@ import { isNamesake, nameIndex, othersNamed } from '../lib/names.ts';
 import { fmtPrice, priceTitle } from '../lib/price.ts';
 import { nightDue, nightScore, noteListed } from '../lib/nightLog.ts';
 import { overnightRow } from '../lib/overnight.ts';
-import { checkLocks, isUnsure, summarizeLocks } from '../lib/locks.ts';
+import { poolIcon, poolIconText, checkLocks, isUnsure, summarizeLocks } from '../lib/locks.ts';
 import { computeKingGrade, gradeBlurb, gradeLabel } from '../lib/kingGrade.ts';
 import { matchFirst, MINT_HREF_RES, PAIR_HREF_RES, pairLinksAreSolana } from '../lib/linkTargets.ts';
 import { computeConcentration, effectiveTransferFeeBps, SYSTEM_PROGRAM, uiAmountOf } from '../lib/holderMath.ts';
@@ -41,7 +41,9 @@ import { quickScreen } from '../lib/radarScreen.ts';
 import { EMPTY_AUDIT, parseRugcheckReport } from '../lib/rugcheckClient.ts';
 import { parseMintAccount } from '../lib/solanaClient.ts';
 import { summarizeHealth } from '../lib/health.ts';
-import { buildPicks, nextInLine, timesTo } from '../lib/picks.ts';
+import { buildPicks, belowHigh, stillSmall, whyHidden, type PickRow, nextInLine, timesTo } from '../lib/picks.ts';
+import { millionaireGems, payout, timesForPayout } from '../lib/millionaire.ts';
+import { crashed, pastRun, toDaily } from '../lib/pastRun.ts';
 import { planPosition } from '../lib/sizing.ts';
 import type { SourceHealth } from '../lib/http.ts';
 import type { FeedRow, RadarRow } from '../lib/types.ts';
@@ -60,8 +62,8 @@ import type { TokenActivity, TokenAnalysis } from '../lib/types.ts';
 let passed = 0;
 let failed = 0;
 /** Percent math is floating point — compare to 1e-9. */
-const near = (actual: number | null, expected: number) =>
-  assert.ok(actual !== null && Math.abs(actual - expected) < 1e-9, `expected ≈${expected}, got ${actual}`);
+const near = (actual: number | null, expected: number, within = 1e-9) =>
+  assert.ok(actual !== null && Math.abs(actual - expected) < within, `expected ≈${expected}, got ${actual}`);
 /** Real-people activity for a healthy coin. */
 const busy = (over: Partial<TokenActivity> = {}): TokenActivity => ({
   holderChange1h: 4, holderChange24h: 8, organicBuyers1h: 15, organicBuyers24h: 90, traders1h: 200, traders24h: 2500,
@@ -1057,6 +1059,7 @@ test('GEM: a clean audit without real demand is not a gem', () => {
     return gemBackgroundCheck(t, scoreToken(t), scoreQuality(t));
   };
   assert.equal(gem(() => {}).gem, true);
+  assert.equal(gem((t) => { t.market!.lpLockedPct = null; }).gem, false, 'a lock nobody measured is not a lock');
   assert.match(gem((t) => { t.activity = busy({ organicBuyers24h: 4 }); }).blockers.join(), /Only 4 real buyers/);
   assert.match(gem((t) => { t.activity = null; }).blockers.join(), /not known yet/);
   assert.match(gem((t) => { t.holders!.holderCount = 90; }).blockers.join(), /Only 90 holders/);
@@ -1120,20 +1123,23 @@ test('LOCKS: only what is confirmed counts, and a locked coin leads the picks', 
   t.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: false, curveProgressPct: null };
   t.mint = { ...t.mint!, mintAuthorityActive: false, freezeAuthorityActive: false, permanentDelegateActive: false, transferHookActive: false, defaultAccountFrozen: false, nonTransferable: false, transferFeeBps: null };
   t.holders = { ...t.holders!, bundledLaunchPct: 1 };
-  t.market = { ...t.market!, liquidityEur: 14_000, lpStatus: 'burned', sellSimulation: { ok: true } as never };
-  assert.deepEqual(summarizeLocks(checkLocks(t)), { shut: 10, total: 10, open: null, unsure: false, why: null });
+  t.market = { ...t.market!, liquidityEur: 14_000, lpStatus: 'burned', lpLockedPct: 100, lpPoolsUsd: 28_000, sellSimulation: { ok: true } as never };
+  assert.deepEqual(summarizeLocks(checkLocks(t), t), { shut: 10, total: 10, open: null, unsure: false, why: null, pool: { shut: true, pct: 100, usd: 28_000 }, theft: null });
   assert.equal(summarizeLocks(checkLocks({ ...t, holders: { ...t.holders!, top10Pct: 31 } })).why, 'top 10 wallets hold 31.0% (limit 25%)', 'says what is wrong');
   assert.match(summarizeLocks(checkLocks({ ...t, market: { ...t.market!, sellSimulation: null } })).why!, /^not checked yet: a test sale works/);
-  assert.deepEqual([isUnsure({ shut: 9, total: 10, open: 'x' }), isUnsure({ shut: 9, total: 10, open: 'x', unsure: false }), isUnsure(null)], [true, false, false]);
+  assert.deepEqual([isUnsure({ shut: 9, total: 10, open: 'x' }), isUnsure({ shut: 9, total: 10, open: 'x', unsure: false }), isUnsure({ shut: 9, total: 10, open: 'x', unsure: false, pool: { shut: true, pct: 99, usd: 1 } }), isUnsure(null)], [true, true, false, false], 'rows from before the liquidity check are asked again');
   assert.equal(summarizeLocks(checkLocks({ ...t, market: { ...t.market!, sellSimulation: null } })).unsure, true, 'a check that got no answer is asked again soon');
   const open = (f: (x: TokenAnalysis) => void) => {
     const x = structuredClone(t);
     f(x);
     return summarizeLocks(checkLocks(x)).open;
   };
-  assert.match(open((x) => (x.market!.lpStatus = 'unknown'))!, /pool/, 'an unchecked pool is not a locked one');
-  assert.match(open((x) => (x.market!.lpStatus = 'deployer_held'))!, /pool/);
-  assert.match(open((x) => (x.launch!.bondingCurveComplete = false))!, /pool/);
+  assert.match(open((x) => Object.assign(x.market!, { lpStatus: 'unknown', lpLockedPct: null }))!, /liquidity/, 'an unchecked pool is not a locked one');
+  assert.match(open((x) => (x.market!.lpLockedPct = null))!, /liquidity/, 'burned by rule, but its pools were never counted: not shown as locked');
+  const icon = (m: object, l: object = {}) => poolIconText(poolIcon({ ...t, launch: { ...t.launch!, ...l }, market: { ...t.market!, ...m } })).text;
+  assert.deepEqual([icon({ lpLockedPct: 96.4 }), icon({ lpStatus: 'unlocked', lpLockedPct: 35.9 }), icon({ lpLockedPct: null }), icon({}, { bondingCurveComplete: false }), poolIconText(undefined).text], ['🔒 96%', '🔓 35%', '❔ lock', '⛽ no pool yet', '❔ lock']);
+  assert.match(open((x) => (x.market!.lpStatus = 'deployer_held'))!, /liquidity/);
+  assert.match(open((x) => (x.launch!.bondingCurveComplete = false))!, /liquidity/);
   assert.match(open((x) => (x.mint = null))!, /new coins/);
   assert.match(open((x) => (x.mint!.transferFeeBps = 300))!, /tax/);
   assert.match(open((x) => (x.market!.sellSimulation = null))!, /sale/);
@@ -1524,6 +1530,75 @@ test('NAMES: a recycled name is counted by coin, and sinks a pick within its sec
   assert.deepEqual(buildPicks([], [row('A', 'KEKIUS', 90), row('D', 'Pilly', 50)], [], 20, Date.now(), ix).map((p) => [p.address, p.sameName]), [['D', 0], ['A', 1]]);
 });
 
+const poolLock = (over: object = {}) => ({ shut: 10, total: 10, open: null, unsure: false, why: null, theft: null, pool: { shut: true, pct: 100, usd: 20_000 }, ...over });
+const pick = (over: Partial<PickRow> = {}): PickRow => ({ address: 'A', symbol: 'A', source: 'radar', tier: 2, score: 60, verdict: 'PROMISING', stage: 'SPROUT', marketCapUsd: 40_000, ageHours: 30, headline: null, multiple: null, lowCap: true, early: true, locks: poolLock(), deepChecked: true, sameName: 0, past: { highMcap: 60_000, worstLeft: 0.6 }, liquidityUsd: 16_000, volume24hUsd: 80_000, ...over });
+
+test('LIQUIDITY: every pool counts, so a big open pool can not hide behind a small locked one (KEKIUS)', () => {
+  const lp = (usd: number, pct: number, marketType = 'raydium_cpmm') => ({ marketType, lp: { lpLockedPct: pct, quoteUSD: usd / 2, baseUSD: usd / 2, lpLockedUSD: (usd * pct) / 100 } });
+  const kek = parseRugcheckReport({ markets: [lp(38_900, 0), lp(21_805, 100)] });
+  near(kek.lpLockedPct, 35.9, 0.1);
+  assert.equal(kek.lpStatus, 'unlocked', 'it used to read "locked"');
+  const zect = parseRugcheckReport({ markets: [lp(43_786, 100), lp(8_344, 0)] });
+  near(zect.lpLockedPct, 84, 0.1);
+  assert.equal(zect.lpStatus, 'locked');
+  assert.equal(parseRugcheckReport({ markets: [lp(5_000, 0, 'pump_fun'), lp(9_000, 100)] }).lpLockedPct, 100, 'a bonding curve is not a pool');
+  assert.equal(parseRugcheckReport({ markets: [lp(9_000, 100)], lockers: { a: { unlockDate: 0 }, b: { unlockDate: 1_800_000_000 } } }).lpUnlockAt, 1_800_000_000_000);
+  const base = { gmgn: null, pumpGraduated: true, deepestDexId: 'pumpswap', audit: null };
+  assert.deepEqual([100, 84, 66, 36, null].map((lockedPct) => resolveLpStatus({ ...base, lockedPct })), ['burned', 'burned', 'unknown', 'unlocked', 'burned'], 'the launchpad burn does not vouch for a second, open pool');
+
+  const t = freshLaunch();
+  t.launch = { platform: 'pump.fun', bondingCurveComplete: true, bannedOnPlatform: false, curveProgressPct: null };
+  const lock = (over: object) => checkLocks({ ...t, market: { ...t.market!, lpStatus: 'locked', lpLockedPct: 100, ...over } })[2];
+  assert.equal(lock({ lpStatus: 'unknown', lpLockedPct: 66 }).bad, 'only 66% of its liquidity is locked (needs 80%)');
+  assert.equal(lock({ lpStatus: 'unknown', lpLockedPct: 66 }).shut, false);
+  assert.deepEqual([lock({ lpUnlockAt: Date.now() + 5 * 86_400_000 }).shut, lock({ lpUnlockAt: Date.now() + 90 * 86_400_000 }).shut], [false, true], 'a lock about to run out is no lock');
+  assert.match(lock({ lpLockedPct: 84.9, lpPoolsUsd: 52_000 }).note, /84% of the \$52k/);
+});
+
+test('PAST: a crash before we started looking is seen (STACK)', () => {
+  const k = (t: number, o: number, c: number, h = Math.max(o, c)) => ({ t: t * 3600, o, h, l: Math.min(o, c), c, v: 1 });
+  const stack = pastRun([k(1, 2e-5, 6e-5), k(2, 6e-5, 1.0e-4, 5e-4), k(3, 1e-4, 1.7e-5), k(4, 1.7e-5, 2.5e-5)], 2.5e-5, 25_000)!;
+  near(stack.highMcap, 100_000, 1);
+  near(stack.worstLeft, 0.17, 0.001);
+  assert.equal(crashed(stack, 25_000), true);
+  assert.equal(crashed(stack, 60_000), false, 'it can earn its way back');
+  assert.equal(pastRun(null, 1, 1), null, 'no history is not a clean history');
+  const days = toDaily([k(1, 1, 2), k(5, 2, 3), k(30, 3, 1)]);
+  assert.deepEqual(days.map((d) => [d.o, d.h, d.c, d.v]), [[1, 3, 3, 2], [3, 3, 1, 1]]);
+});
+
+test('PICKS: what is wrong right now keeps a coin off the list, whatever it scored', () => {
+  assert.equal(whyHidden(pick(), { pass: true }), null);
+  assert.equal(whyHidden(pick({ score: 77 }), { pass: false }), 'falling', 'ZECT: top of the list while dumping');
+  assert.equal(whyHidden(pick({ holdersKept: 0.23 }), null), 'leaving', 'HIVE: holders down 77%');
+  assert.equal(whyHidden(pick({ locks: poolLock({ pool: { shut: null, pct: null, usd: null } }) }), null), 'pool');
+  assert.equal(whyHidden(pick({ locks: { shut: 10, total: 10, open: null } }), null), 'pool', 'saved by an older version: not confirmed');
+  assert.equal(whyHidden(pick({ past: null }), null), null);
+  assert.match(belowHigh(pick({ past: null })), /not known yet/, 'never silently passed off as a clean history');
+  assert.equal(whyHidden(pick({ marketCapUsd: 14_000 }), null), 'crashed');
+  assert.equal(whyHidden(pick(), null, { holders: 11_825, realBuyers24h: 6 }), 'bots', 'SANT');
+  assert.deepEqual([{ holders: 4_787, realBuyers24h: 217 }, { holders: 8_059, realBuyers24h: 100 }, { holders: 177, realBuyers24h: 9 }, { holders: 9_000, realBuyers24h: 0 }].map((x) => whyHidden(pick(), null, x)), [null, null, null, null]);
+  assert.deepEqual([belowHigh(pick()), belowHigh(pick({ marketCapUsd: 59_000 }))], ['33% below its high', 'at its high']);
+  assert.deepEqual([stillSmall(pick({ early: false, ageHours: 100 })), stillSmall(pick({ early: false, ageHours: 200 })), stillSmall(pick({ early: false, ageHours: 100, marketCapUsd: 3e5 }))], [true, false, false]);
+});
+
+test('MILLIONAIRE GEMS: every rule must hold, and the payout is what the pool can really pay', () => {
+  const l = millionaireGems([
+    pick({ address: 'OK', score: 55 }), pick({ address: 'BEST', score: 70, marketCapUsd: 90_000, past: { highMcap: 90_000, worstLeft: 0.8 } }),
+    pick({ address: 'PART', locks: poolLock({ pool: { shut: true, pct: 84, usd: 1 } }) }), pick({ address: 'QUIET', volume24hUsd: 4_000 }),
+    pick({ address: 'BIG', marketCapUsd: 4e5, volume24hUsd: 9e5 }), pick({ address: 'TWO', marketCapUsd: 4e5, volume24hUsd: 1 }), pick({ address: 'NAME', sameName: 2 }),
+    pick({ address: 'SALE', locks: poolLock({ theft: 'not checked yet: a test sale works' }) }),
+  ]);
+  assert.deepEqual(l.rows.map((r) => [r.address, r.hot]), [['OK', true], ['BEST', false]], 'the wildest kind first, then by score');
+  assert.deepEqual(l.near.map((n) => n.address), ['PART', 'QUIET', 'BIG', 'NAME', 'SALE'], 'two things missing is not a near miss');
+  assert.match(l.near[0].lacks, /84%/);
+  near(payout(100, 20_000, 1), 98, 1);
+  assert.ok(payout(100, 20_000, 100) < 9_100 && payout(100, 20_000, 100) > 8_800);
+  const m = timesForPayout(100, 20_000, 1e6)!;
+  near(payout(100, 20_000, m), 1e6, 10);
+  assert.ok(m > 15_000, '$100 to $1M takes far more than 10,000x once the pool is counted');
+});
+
 test('PRICE: a dead launch pool left on DexScreener is not a price (CTRL)', () => {
   const pair = (address: string, dexId: string, usd: number | null, buys: number) => ({ chainId: 'solana', dexId, baseToken: { address }, priceUsd: '0.00002304', marketCap: 23_046, ...(usd === null ? {} : { liquidity: { usd } }), txns: { h1: { buys, sells: 0 } } });
   const got = parseLivePrices([pair('LEFT', 'meteoradbc', null, 0), pair('CURVE', 'pumpfun', null, 4), pair('QUIET', 'raydium', 180_000, 0)]);
@@ -1632,7 +1707,7 @@ test('V2 RugCheck fallback: holders from the report, with pools / lockers / burn
   near(r.holders!.top10Pct, 7.5);
   near(r.holders!.bundledLaunchPct, 4); // insider-flagged supply
   near(r.holders!.devHoldsPct, 2);
-  assert.equal(r.holders!.holderCount, 2400);
+  assert.equal(r.holders!.holderCount, null, 'its total counts empty accounts: 3 to 5 times too many');
   assert.equal(r.mint!.mintAuthorityActive, false);
   assert.equal(r.mint!.freezeAuthorityActive, false);
   assert.equal(r.mint!.metadataMutable, false);
@@ -1718,7 +1793,7 @@ test('V2 Top Picks: one merged list, best first, only coins that currently pass'
   assert.deepEqual(picks.map((p) => p.early), [true, true, true, false, false]);
   assert.deepEqual(picks.map((p) => p.lowCap), [true, true, false, false, false]);
   const wait = (address: string, hours: number, raw: number, over: Partial<FeedRow> = {}) => feedRow(address, 'PROMISING', 30, { ageMinutes: hours * 60, early: { score: 30, raw, verdict: 'TOO_NEW', headline: 'x' }, ...over });
-  assert.deepEqual(nextInLine([wait('LATER', 5, 50), wait('SOON', 11, 60), wait('BABY', 2, 90), wait('GROWN', 13, 90), wait('DUMP', 6, 90, { liveState: 'DUMPING' }), feedRow('PICK', 'STRONG', 70)]).map((r) => r.address), ['SOON', 'LATER'], 'next in line: 3 to 12 hours, alive, strongest first');
+  assert.deepEqual(nextInLine([wait('LATER', 5, 50), wait('SOON', 11, 60), wait('BABY', 0.5, 90), wait('GROWN', 13, 90), wait('DUMP', 6, 90, { liveState: 'DUMPING' }), feedRow('PICK', 'STRONG', 70)]).map((r) => r.address), ['SOON', 'LATER'], 'next in line: 1 to 12 hours, alive, strongest first');
   assert.deepEqual([timesTo(50_000), timesTo(900_000), timesTo(null)], [20, null, null]);
   for (const ageMinutes of [1, 39, 11 * 60, null]) {
     assert.equal(buildPicks([], [], [feedRow('KEK', 'STRONG', 89, { ageMinutes })]).length, 0, `never a pick at ${ageMinutes} min`);

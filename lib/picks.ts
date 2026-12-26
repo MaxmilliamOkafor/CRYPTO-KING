@@ -36,7 +36,9 @@
 import type { FeedRow, RadarRow, TrackedGem } from './types.ts';
 import type { LockSummary } from './locks.ts';
 import { settled } from './youth.ts';
+import { madeUpCrowd } from './activity.ts';
 import { othersNamed } from './names.ts';
+import { crashed, ofHigh, type PastRun } from './pastRun.ts';
 
 export interface PickRow {
   address: string;
@@ -65,6 +67,42 @@ export interface PickRow {
   deepChecked: boolean;
   /** How many other recent coins use this name (lib/names.ts). */
   sameName: number;
+  /** Its price history before we saw it. */
+  past?: PastRun | null;
+  /** Holders now ÷ the most we ever counted (tracked coins). */
+  holdersKept?: number | null;
+  liquidityUsd?: number | null;
+  volume24hUsd?: number | null;
+}
+
+export type HiddenWhy = 'pool' | 'falling' | 'leaving' | 'crashed' | 'bots';
+
+/** Holders gone since the peak we counted: above this share lost, no pick. */
+export const HOLDERS_KEPT_MIN = 0.85;
+
+/**
+ * Why a coin that passed its last full check still does not belong on the list
+ * right now. The same rule for every source: until 3.6 it only covered the
+ * radar, so a followed coin stayed on top at 77% while it was dumping (ZECT).
+ */
+export function whyHidden(p: PickRow, live: { pass: boolean } | null, crowd: { holders: number | null; realBuyers24h: number | null } | null = null): HiddenWhy | null {
+  if (crowd && madeUpCrowd(crowd.holders, crowd.realBuyers24h, p.ageHours)) return 'bots';
+  if (live && !live.pass) return 'falling';
+  if ((p.holdersKept ?? 1) < HOLDERS_KEPT_MIN) return 'leaving';
+  if (p.locks?.pool?.shut !== true) return 'pool'; // open, partly open, or not confirmed
+  // An unknown history is said on the row, not hidden: its source is slow.
+  if (crashed(p.past, p.marketCapUsd)) return 'crashed';
+  return null;
+}
+
+/** 3 to 7 days old and still small: these held up best in both of our tests. */
+export const SMALL_CAP = { maxMcapUsd: 250_000, maxAgeHours: 168 };
+export const stillSmall = (p: PickRow): boolean => !p.early && p.ageHours !== null && p.ageHours <= SMALL_CAP.maxAgeHours && p.marketCapUsd !== null && p.marketCapUsd <= SMALL_CAP.maxMcapUsd;
+
+/** "36% below its high" */
+export function belowHigh(p: Pick<PickRow, 'past' | 'marketCapUsd'>): string {
+  const f = ofHigh(p.past, p.marketCapUsd);
+  return f === null ? '⏳ earlier high not known yet' : f >= 0.95 ? 'at its high' : `${Math.round((1 - f) * 100)}% below its high`;
 }
 
 const TOP = new Set(['CANDIDATE', 'STRONG']);
@@ -84,6 +122,11 @@ export const isEarly = (ageHours: number | null): boolean => settled(ageHours) &
 
 export const LOW_CAP = { maxMcapUsd: 100_000, maxAgeHours: 7 * 24 };
 
+function keptOf(g: TrackedGem): number | null {
+  const h = g.snapshots.map((s) => s.holders).filter((x): x is number => x !== null);
+  return h.length ? h[h.length - 1] / Math.max(...h) : null;
+}
+
 export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[], max = 20, now = Date.now(), names: Map<string, Set<string>> = new Map()): PickRow[] {
   const out = new Map<string, Omit<PickRow, 'lowCap' | 'early' | 'sameName'>>();
 
@@ -102,6 +145,8 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       ageHours: r.ageDays !== null ? r.ageDays * 24 : null,
       headline: r.headline,
       locks: r.locks ?? null,
+      past: r.past ?? null,
+      liquidityUsd: r.liquidityUsd,
       multiple: null,
       deepChecked: true,
     });
@@ -128,8 +173,11 @@ export function buildPicks(gems: TrackedGem[], radar: RadarRow[], feed: FeedRow[
       marketCapUsd: g.lastMcap,
       ageHours,
       // "Spotted at $X" says nothing about WHY — prefer the reason it passed.
-      headline: event?.startsWith('Spotted') ? (seen?.headline ?? launchReason(feed, g.address) ?? event) : event,
+      // Being a day old is no reason either: STACK said so 77% below its high.
+      headline: event && !/^(Spotted|Survived day 1|🎓|👥)/u.test(event) ? event : (g.why ?? seen?.headline ?? launchReason(feed, g.address)),
       locks: g.locks ?? seen?.locks ?? null,
+      past: g.past ?? seen?.past ?? null,
+      holdersKept: keptOf(g),
       multiple: g.lastMcap !== null && g.spottedMcap > 0 ? g.lastMcap / g.spottedMcap : null,
       deepChecked: true,
     });
@@ -180,10 +228,11 @@ export interface NextRow {
   sameName: number;
 }
 
-export const NEXT_MIN_HOURS = 3;
+export const NEXT_MIN_HOURS = 1;
 
-/** ⏳ 3 to 12 hours old: the ones to keep an eye on, strongest first. Not picks. */
-export function nextInLine(feed: FeedRow[], names: Map<string, Set<string>> = new Map(), max = 8): NextRow[] {
+/** ⏳ 1 to 12 hours old: past the first hour, in which all 221 we followed were
+ *  lost. Strongest first. Not picks. */
+export function nextInLine(feed: FeedRow[], names: Map<string, Set<string>> = new Map(), max = 12): NextRow[] {
   return feed
     .filter((f) => f.early?.verdict === 'TOO_NEW' && f.ageMinutes !== null && f.ageMinutes >= NEXT_MIN_HOURS * 60 && !settled(f.ageMinutes / 60))
     .filter((f) => !f.insufficientData && f.liveState !== 'DEAD' && f.liveState !== 'DUMPING' && f.rugVerdict !== 'HIGH')

@@ -16,7 +16,7 @@
  *  2. RugCheck's public summary (`lpLockedPct`), which counts burned and
  *     locked together.
  *
- * Precedence: GMGN (on-site, most specific) → protocol burn → RugCheck.
+ * Precedence: a clear "part of the money is open" → GMGN (on-site, most specific) → protocol burn → RugCheck.
  */
 
 import type { LpStatus } from './types.ts';
@@ -43,12 +43,16 @@ export function resolveLpStatus(i: {
   deepestDexId: string | null;
   /** RugCheck verdict (already mapped from lpLockedPct). */
   audit: LpStatus | null;
+  /** Share locked over ALL pools, when the auditor saw most of the money. */
+  lockedPct?: number | null;
 }): LpStatus {
   // On a bonding curve there is NO LP pool yet — nothing can be "unlocked" or
   // "burned". Any source's LP verdict (GMGN reports "not burned", RugCheck
   // "0% locked") describes a pool that doesn't exist, and used to brand
   // 2-minute-old launches "liquidity can be pulled". This check comes FIRST.
   if (onLaunchCurve(i.pumpGraduated, i.deepestDexId)) return 'unknown';
+  // The launchpad burns its own pool; it cannot vouch for a second, open one.
+  if (i.lockedPct != null && i.lockedPct < LP_LOCKED_MIN_PCT && !(i.gmgn === 'unlocked' || i.gmgn === 'deployer_held')) return i.lockedPct <= 50 ? 'unlocked' : 'unknown';
   if (i.gmgn && i.gmgn !== 'unknown') return i.gmgn;
   if (i.pumpGraduated === true) {
     if (i.deepestDexId !== null && PUMP_MIGRATION_DEXES.has(i.deepestDexId)) return 'burned';
@@ -61,13 +65,17 @@ export function resolveLpStatus(i: {
   return i.audit ?? 'unknown';
 }
 
+/** At least this much of the money in a coin's pools must be locked. The rest is
+ *  usually other people's own small pools. */
+export const LP_LOCKED_MIN_PCT = 80;
+
 /**
  * RugCheck `lpLockedPct` → status. Mid values stay unknown on purpose: an
  * "unlocked" verdict is a hard negative everywhere, so it needs a clear reading.
  */
 export function lpStatusFromLockedPct(pct: number | null): LpStatus | null {
   if (pct === null || !Number.isFinite(pct)) return null;
-  if (pct >= 90) return 'locked';
+  if (pct >= LP_LOCKED_MIN_PCT) return 'locked';
   if (pct <= 50) return 'unlocked';
   return null;
 }

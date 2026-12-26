@@ -313,7 +313,7 @@ function renderMetrics(a: TokenAnalysis, quality: QualityResult): void {
   const lp = lpText[m?.lpStatus ?? 'unknown'];
 
   const metrics: Array<{ k: string; v: string; cls?: string }> = [
-    { k: 'Liquidity', v: eur(m?.liquidityEur) },
+    { k: 'Liquidity', v: eur(m?.lpPoolsUsd ?? m?.liquidityEur) },
     { k: 'Market cap', v: eur(m?.marketCapEur) },
     { k: 'Top-10 holders', v: pct(h?.top10Pct), cls: h?.top10Pct != null && h.top10Pct > 60 ? 'bad' : undefined },
     { k: 'Token age', v: age(a.identity.ageMinutes) },

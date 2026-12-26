@@ -26,6 +26,9 @@ export interface SellQuote {
   sizeUsd: number;
 }
 
+const lastGood = new Map<string, { q: SellQuote; at: number }>();
+const SELL_QUOTE_GOOD_MS = 3_600_000;
+
 /**
  * Quote a sell of `sizeUsd` worth of `mint` into SOL. Needs the token's price
  * (to size the order) and decimals (to express it in base units). null on any
@@ -47,12 +50,23 @@ export async function fetchSellQuote(
     `/swap/v1/quote?inputMint=${mint}&outputMint=${SOL_MINT}&amount=${raw}` +
     `&slippageBps=${JUPITER.slippageBps}&swapMode=ExactIn`;
   for (const base of JUPITER.bases) {
+    let status = 0;
     // 400 = "no route for this coin": an answer, not an outage. Counting it as
     // a failure would pause the launch feed, which uses the same host.
-    const q = parseSellQuote(await fetchJson(base + query, undefined, { refusalOk: true }), sizeUsd);
-    if (q) return q;
+    const q = parseSellQuote(await fetchJson(base + query, undefined, { refusalOk: true, onStatus: (s) => (status = s) }), sizeUsd);
+    if (q) {
+      if (lastGood.size > 500) lastGood.clear();
+      lastGood.set(mint, { q, at: Date.now() });
+      return q;
+    }
+    if (status === 400) {
+      lastGood.delete(mint); // asked and refused: the old answer no longer holds
+      return null;
+    }
   }
-  return null;
+  // Nobody answered (busy). A test sale that worked within the hour still counts.
+  const old = lastGood.get(mint);
+  return old && Date.now() - old.at < SELL_QUOTE_GOOD_MS ? old.q : null;
 }
 
 /** Order size in base units as an integer string (BigInt-safe), or null. */
